@@ -25,7 +25,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
           }
           if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Wrong runner' }
-          $base = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/0078b46a06768c630b1df9e3a01c13d1270d2951/tools'
+          $base = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/9c20c2f94a220144f2e1ddd7e8268114eaff30d9/tools'
           Run curl.exe @('-fLSs','-o','package.ps1',"$base/package_verified_arm64_msi.ps1")
           Run curl.exe @('-fLSs','-o','verify.py',"$base/verify_arm64.py")
           $py = & python.exe -c "import sys; print(sys.executable)"
