@@ -1,0 +1,159 @@
+name: Test staged Blender 3.6.23 ARM64 and package MSI
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/test-staged-arm64-msi.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - name: Download the staged output from the native build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: diagnostics-staged-payload-not-an-installer
+          run-id: 48853099712
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-stage
+      - name: Check native CRT bundle and inventory runtime imports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'A native ARM64 runner is required' }
+          $stage = Join-Path $env:RUNNER_TEMP 'bl36-stage'
+          $foreign = Join-Path $stage 'blender.crt/vcruntime140_1.dll'
+          $exe = Join-Path $stage 'blender.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'The staged main program is missing' }
+          function Get-PeMachine([string]$path) {
+            $stream = [IO.File]::OpenRead($path)
+            try {
+              $r = [IO.BinaryReader]::new($stream)
+              if ($stream.Length -lt 64 -or $r.ReadUInt16() -ne 0x5a4d) { return 0 }
+              $stream.Position = 0x3c
+              $p = $r.ReadInt32()
+              if ($p -lt 0 -or ($p + 6) -gt $stream.Length) { throw "Invalid PE in $path" }
+              $stream.Position = $p
+              if ($r.ReadUInt32() -ne 0x4550) { throw "Invalid signature in $path" }
+              return $r.ReadUInt16()
+            } finally { $stream.Dispose() }
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio tools for ARM64 not available' }
+          $dump = @(Get-ChildItem "$vs/VC/Tools/MSVC" -Recurse -Filter dumpbin.exe -File |
+            Where-Object { $_.FullName -match '[\\/]Host(?:arm64|x64)[\\/]arm64[\\/]' } |
+            Sort-Object @{Expression={ $_.FullName -match 'Hostarm64' }; Descending=$true}, @{Expression='FullName';Descending=$true})
+          if (!$dump.Count) { throw 'Cannot find dumpbin for ARM64' }
+          $byName = @{}
+          $deps = @{}
+          $log = Join-Path $env:RUNNER_TEMP 'bl36-native-imports.txt'
+          foreach ($f in Get-ChildItem -LiteralPath $stage -Recurse -File) {
+            if ($f.Extension -notin '.exe','.dll','.pyd') { continue }
+            $machine = Get-PeMachine $f.FullName
+            if ($machine -ne 0xaa64) {
+              if ($f.FullName -ne $foreign -or $machine -ne 0x8664) { throw "Unexpected foreign PE: $($f.FullName) machine=$machine" }
+              continue
+            }
+            $out = & $dump[0].FullName /nologo /dependents $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $($f.FullName): $LASTEXITCODE" }
+            $imports = @($out | Select-String '^\s+([A-Za-z0-9_.+-]+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value.ToLowerInvariant() } | Sort-Object -Unique)
+            $deps[$f.FullName] = $imports
+            $byName[$f.Name.ToLowerInvariant()] = $true
+            "$($f.FullName.Substring($stage.Length+1)): $($imports -join ' ')" | Add-Content $log
+          }
+          if ((Get-PeMachine $exe) -ne 0xaa64 -or !$deps.ContainsKey($exe)) { throw 'Blender executable is not native ARM64' }
+          if (Test-Path -LiteralPath $foreign -PathType Leaf) {
+            $req = @($deps.GetEnumerator() | Where-Object { $_.Value -contains 'vcruntime140_1.dll' })
+            $crt = @(Get-ChildItem "$vs/VC/Redist/MSVC" -Recurse -File -Filter vcruntime140_1.dll |
+              Where-Object { $_.FullName -match '[\\/]arm64[\\/].*CRT[\\/]' -and (Get-PeMachine $_.FullName) -eq 0xaa64 } |
+              Sort-Object FullName -Descending)
+            if ($req.Count) {
+              if (!$crt.Count) { throw "Cannot satisfy native CRT dependency: $($req.Key -join ', ')" }
+              Copy-Item -LiteralPath $crt[0].FullName -Destination $foreign -Force
+              $byName['vcruntime140_1.dll'] = $true
+            } else {
+              $manifestPath = Join-Path $stage 'blender.crt/blender.crt.manifest'
+              [xml]$manifest = Get-Content -LiteralPath $manifestPath -Raw
+              $entries = @($manifest.SelectNodes("//*[local-name()='file']") | Where-Object { $_.GetAttribute('name') -ieq 'vcruntime140_1.dll' })
+              if ($entries.Count -ne 1) { throw 'Expected a single CRT assembly entry to remove' }
+              $null = $entries[0].ParentNode.RemoveChild($entries[0])
+              $manifest.Save($manifestPath)
+              Remove-Item -LiteralPath $foreign
+              Write-Output 'Removed upstream x64 CRT entry after verifying that no staged ARM64 PE imports it.'
+            }
+          }
+          $unbundled = @($deps.Values | ForEach-Object { $_ } | Where-Object { !$byName.ContainsKey($_) -and $_ -notmatch '^(api|ext)-ms-' -and !(Test-Path -LiteralPath (Join-Path $env:SystemRoot "System32/$_")) } | Sort-Object -Unique)
+          "Unbundled DLL declarations (including optional imports): $($unbundled -join ', ')" | Tee-Object -FilePath $log -Append
+          $env:BL36_STAGE = $stage
+          "BL36_STAGE=$stage" >> $env:GITHUB_ENV
+      - name: Run installed Blender, render CPU and OSL, and package native MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location $env:RUNNER_TEMP
+          function Run([string]$name,[string[]]$params) {
+            & $name @params
+            if ($LASTEXITCODE -ne 0) { throw "$name failed: $LASTEXITCODE" }
+          }
+          $guard = Join-Path $pwd 'verify_arm64.py'
+          $smoke = Join-Path $pwd 'smoke_blender_release.py'
+          $pack = Join-Path $pwd 'package_verified_arm64_msi.ps1'
+          $base = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build'
+          Run curl.exe @('-fLSs','--retry','2','-o',$guard,"$base/209d30a5b55670d3a49446e8b751f3f46bc364f0/tools/verify_arm64.py")
+          Run curl.exe @('-fLSs','--retry','2','-o',$smoke,"$base/c77c4489d8a263d8b23e4ad7fcedc01c0357b2b1/tools/smoke_blender_release.py")
+          Run curl.exe @('-fLSs','--retry','2','-o',$pack,"$base/51ffdbac6f77650596bea3cd093e402df03f3e82/tools/package_verified_arm64_msi.ps1")
+          $s = $env:BL36_STAGE
+          $py = Join-Path $s '3.6/python/bin/python.exe'
+          Run $py @($guard,$s)
+          $report = Join-Path $pwd 'native-runtime.log'
+          $scratch = Join-Path $pwd 'native-smoke'
+          Push-Location $s
+          $old = $env:PATH
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            & (Join-Path $s 'blender.exe') -b -t 2 --factory-startup --python-exit-code 21 -P $smoke -- $scratch 2>&1 | Tee-Object -FilePath $report
+            if ($LASTEXITCODE -ne 0) { throw ('Blender launch or runtime test failed: {0} (0x{0:X8})' -f $LASTEXITCODE) }
+            if (!(Select-String -LiteralPath $report -Pattern 'BLENDER36_ARM64_RUNTIME_OK' -Quiet)) { throw 'CPU/OSL/FBX runtime tests did not complete' }
+          } finally {
+            $env:PATH = $old
+            Pop-Location
+          }
+          $license = Join-Path $s 'license/GPL-license.txt'
+          if (!(Test-Path -LiteralPath $license -PathType Leaf)) { throw 'Expected Blender GPL license missing' }
+          & $pack -Payload $s -License $license -Output release-msi -Python $py -Verifier $guard
+          $msi = 'release-msi/blender-3.6.23-windows-arm64.msi'
+          $hash = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  blender-3.6.23-windows-arm64.msi" | Set-Content 'release-msi/blender-3.6.23-windows-arm64.sha256' -Encoding ascii
+      - name: Upload runtime-tested native MSI
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender-3.6.23-windows-arm64-release-candidate
+          path: |
+            ${{ runner.temp }}/release-msi/blender-3.6.23-windows-arm64.msi
+            ${{ runner.temp }}/release-msi/blender-3.6.23-windows-arm64.sha256
+            ${{ runner.temp }}/native-runtime.log
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve runtime validation and Windows event logs
+        if: always()
+        shell: pwsh
+        run: |
+          Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProviderName -in 'SideBySide','Application Error','Windows Error Reporting' } |
+            Format-List TimeCreated,ProviderName,Id,Message | Out-File "$env:RUNNER_TEMP/bl36-runtime-events.txt" -Width 240
+      - name: Upload diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender-arm64-runtime-diagnostics
+          path: |
+            ${{ runner.temp }}/bl36-native-imports.txt
+            ${{ runner.temp }}/bl36-runtime-events.txt
+            ${{ runner.temp }}/native-runtime.log
+            ${{ runner.temp }}/release-msi/*.log
+          if-no-files-found: warn
+          retention-days: 7
