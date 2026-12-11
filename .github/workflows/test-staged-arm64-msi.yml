@@ -19,6 +19,22 @@ jobs:
           run-id: 48853099712
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bl36-stage
+      - name: Download verified native USD and MaterialX with Python 3.10
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openusd2311-materialx1387-cp310-arm64
+          run-id: 48879444136
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-usd-cp310
+      - name: Integrate verified dependencies and repair duplicate assembly entries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/c61dece643c3dacda96f1887600b91fc5cdc407c/tools/install_cp310_usd_into_stage.ps1'
+          $repair = Join-Path $env:RUNNER_TEMP 'install_cp310_usd_into_stage.ps1'
+          & curl.exe -fLSs --retry 2 -o $repair $url
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to fetch the pinned stage repair script' }
+          & $repair -Stage "$env:RUNNER_TEMP/bl36-stage" -Dependencies "$env:RUNNER_TEMP/bl36-usd-cp310"
       - name: Check native CRT bundle and inventory runtime imports
         shell: pwsh
         run: |
@@ -100,11 +116,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$name failed: $LASTEXITCODE" }
           }
           $guard = Join-Path $pwd 'verify_arm64.py'
-          $smoke = Join-Path $pwd 'smoke_blender_release.py'
+          $smoke = Join-Path $pwd 'smoke_blender_release_with_usd.py'
           $pack = Join-Path $pwd 'package_verified_arm64_msi.ps1'
           $base = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build'
           Run curl.exe @('-fLSs','--retry','2','-o',$guard,"$base/209d30a5b55670d3a49446e8b751f3f46bc364f0/tools/verify_arm64.py")
-          Run curl.exe @('-fLSs','--retry','2','-o',$smoke,"$base/c77c4489d8a263d8b23e4ad7fcedc01c0357b2b1/tools/smoke_blender_release.py")
+          Run curl.exe @('-fLSs','--retry','2','-o',$smoke,"$base/1ac3ad51ae9191e0cb1828ebf6907dd71fe0d96d/tools/smoke_blender_release_with_usd.py")
           Run curl.exe @('-fLSs','--retry','2','-o',$pack,"$base/51ffdbac6f77650596bea3cd093e402df03f3e82/tools/package_verified_arm64_msi.ps1")
           $s = $env:BL36_STAGE
           $py = Join-Path $s '3.6/python/bin/python.exe'
@@ -117,7 +133,7 @@ jobs:
             $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
             & (Join-Path $s 'blender.exe') -b -t 2 --factory-startup --python-exit-code 21 -P $smoke -- $scratch 2>&1 | Tee-Object -FilePath $report
             if ($LASTEXITCODE -ne 0) { throw ('Blender launch or runtime test failed: {0} (0x{0:X8})' -f $LASTEXITCODE) }
-            if (!(Select-String -LiteralPath $report -Pattern 'BLENDER36_ARM64_RUNTIME_OK' -Quiet)) { throw 'CPU/OSL/FBX runtime tests did not complete' }
+            if (!(Select-String -LiteralPath $report -Pattern 'BLENDER36_ARM64_RUNTIME_OK' -Quiet)) { throw 'CPU/OSL/FBX/USD runtime tests did not complete' }
           } finally {
             $env:PATH = $old
             Pop-Location
@@ -145,6 +161,7 @@ jobs:
           Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction SilentlyContinue |
             Where-Object { $_.ProviderName -in 'SideBySide','Application Error','Windows Error Reporting' } |
             Format-List TimeCreated,ProviderName,Id,Message | Out-File "$env:RUNNER_TEMP/bl36-runtime-events.txt" -Width 240
+          Get-Content "$env:RUNNER_TEMP/bl36-runtime-events.txt" -ErrorAction SilentlyContinue
       - name: Upload diagnostic logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
