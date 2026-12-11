@@ -1,0 +1,107 @@
+name: Build Blender 3.6 NumPy on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-numpy.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  numpy:
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve and run verified native CPython
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cpython-3.10.13-windows-arm64-release
+          run-id: 48771984919
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender-numpy-python
+      - name: Build NumPy 1.23.5, exercise its native extensions and inspect the wheel
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unexpected runner: $env:RUNNER_ARCH" }
+          $work = Join-Path $env:RUNNER_TEMP 'numpy-build'
+          $out = Join-Path $env:RUNNER_TEMP 'blender36-numpy-arm64'
+          $py = Join-Path $env:RUNNER_TEMP 'blender-numpy-python/python.exe'
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          Run $py @('-c','import sys,sysconfig; assert sys.version_info[:3] == (3,10,13); assert sysconfig.get_platform() == "win-arm64"')
+          $url = 'https://github.com/numpy/numpy/releases/download/v1.23.5/numpy-1.23.5.tar.gz'
+          Run curl.exe @('-fLSs','--retry','2','-o','numpy.tar.gz',$url)
+          if ((Get-FileHash -LiteralPath numpy.tar.gz -Algorithm SHA256).Hash -ne '1b1766d6f397c18153d40015ddfc79ddb715cabadc04d2d228d4e5a8bc4ded1a') { throw 'NumPy checksum mismatch' }
+          Run tar.exe @('-xf','numpy.tar.gz')
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          @'
+          import pathlib
+          import struct
+          import sys
+          import zipfile
+
+          wheel = pathlib.Path(sys.argv[1])
+          assert wheel.name.endswith("-cp310-cp310-win_arm64.whl"), wheel.name
+          with zipfile.ZipFile(wheel) as archive:
+              binaries = [n for n in archive.namelist() if n.lower().endswith((".pyd", ".dll", ".exe"))]
+              assert len(binaries) >= 10, binaries
+              for name in binaries:
+                  blob = archive.read(name)
+                  assert blob[:2] == b"MZ", name
+                  pos = struct.unpack_from("<I", blob, 60)[0]
+                  assert blob[pos:pos+4] == b"PE\0\0", name
+                  machine = struct.unpack_from("<H", blob, pos + 4)[0]
+                  assert machine == 0xAA64, (name, hex(machine))
+          print(f"Verified {len(binaries)} native ARM64 NumPy extension files.")
+          '@ | Set-Content verify-wheel.py -Encoding ascii
+          @'
+          import pathlib
+          import sys
+          sys.path.insert(0, sys.argv[1])
+          import numpy as np
+          assert np.__version__ == "1.23.5"
+          assert (pathlib.Path(np.get_include()) / "numpy" / "arrayobject.h").is_file()
+          a = np.array([[4., 1.], [1., 3.]])
+          np.testing.assert_allclose(a @ np.linalg.inv(a), np.eye(2), atol=1e-12)
+          data = np.random.default_rng(42).standard_normal(64)
+          np.testing.assert_allclose(np.fft.ifft(np.fft.fft(data)).real, data, atol=1e-12)
+          print("NumPy ARM64 import, array operations, linalg, RNG and FFT passed.")
+          '@ | Set-Content probe.py -Encoding ascii
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          if /i not "%VSCMD_ARG_TGT_ARCH%"=="arm64" exit /b 1
+          set DISTUTILS_USE_SDK=1
+          set MSSdk=1
+          set PIP_DISABLE_PIP_VERSION_CHECK=1
+          set CYTHON_NO_CYTHON_COMPILE=1
+          "$py" -m pip install --index-url https://pypi.org/simple setuptools==59.2.0 wheel==0.37.0 Cython==0.29.37 packaging==20.5
+          if errorlevel 1 exit /b 1
+          "$py" -m pip wheel --index-url https://pypi.org/simple --no-deps --no-build-isolation --wheel-dir "$out" .\numpy-1.23.5
+          "@ | Set-Content build-native.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build-native.cmd')
+          $wheels = @(Get-ChildItem "$out" -File -Filter 'numpy-*.whl')
+          if ($wheels.Count -ne 1) { throw 'Expected exactly one native NumPy wheel' }
+          Run $py @('verify-wheel.py',$wheels[0].FullName)
+          $site = Join-Path $work 'test-site'
+          Run $py @('-m','pip','install','--no-deps','--target',$site,$wheels[0].FullName)
+          Run $py @('probe.py',$site)
+          Copy-Item 'numpy-1.23.5/LICENSE.txt' "$out/LICENSE-numpy.txt"
+      - name: Upload verified native NumPy wheel
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-numpy-windows-arm64-release
+          path: ${{ runner.temp }}/blender36-numpy-arm64
+          if-no-files-found: error
+          retention-days: 7
