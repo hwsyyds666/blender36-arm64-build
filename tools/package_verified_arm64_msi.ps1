@@ -64,10 +64,33 @@ try {
 }
 $msi = Join-Path $out "$BaseName.msi"
 if (!(Test-Path -LiteralPath $msi -PathType Leaf)) { throw 'CPack did not produce expected MSI' }
-$installer = New-Object -ComObject WindowsInstaller.Installer
-$db = $installer.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$installer,@($msi,0))
-$summary = $db.GetType().InvokeMember('SummaryInformation','GetProperty',$null,$db,@(0))
-$template = $summary.GetType().InvokeMember('Property','GetProperty',$null,$summary,@(7))
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+
+public static class BlenderMsiSummary {
+  [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+  private static extern uint MsiGetSummaryInformationW(uint db, string file, uint count, out uint summary);
+  [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+  private static extern uint MsiSummaryInfoGetPropertyW(uint handle, uint prop, out uint type, out int value, IntPtr date, StringBuilder buffer, ref uint length);
+  [DllImport("msi.dll", ExactSpelling = true)]
+  private static extern uint MsiCloseHandle(uint handle);
+
+  public static string ReadTemplate(string path) {
+    uint rc = MsiGetSummaryInformationW(0, path, 0, out uint summary);
+    if (rc != 0) throw new InvalidOperationException("Cannot open MSI summary: " + rc);
+    try {
+      var text = new StringBuilder(256);
+      uint size = (uint)text.Capacity;
+      rc = MsiSummaryInfoGetPropertyW(summary, 7, out uint kind, out int ignored, IntPtr.Zero, text, ref size);
+      if (rc != 0 || kind != 30) throw new InvalidOperationException("Cannot read MSI template: " + rc + " type " + kind);
+      return text.ToString();
+    } finally { MsiCloseHandle(summary); }
+  }
+}
+'@
+$template = [BlenderMsiSummary]::ReadTemplate($msi)
 if ($template -notmatch '^Arm64(?:;|$)') { throw "MSI summary not Arm64: $template" }
 $admin = Join-Path $out 'admin-extracted'
 New-Item -ItemType Directory -Path $admin | Out-Null
