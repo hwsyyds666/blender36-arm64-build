@@ -137,11 +137,14 @@ jobs:
           $clangLibs = @(Get-ChildItem "$d/clang/lib" -Filter 'clang*.lib' -File)
           if ($clangLibs.Count -lt 10) { throw 'Incomplete Clang frontend libraries' }
           $clangLibs | Copy-Item -Destination "$d/llvm/lib/" -Force
+          Fetch 'https://codeload.github.com/fmtlib/fmt/tar.gz/refs/tags/9.1.0' 'fmt.tar.gz' '5dea48d1fcddc3ec571ce2058e13910a0d4a6bab4cc09a809d8b1dd1c88ae6f2'
+          Run tar.exe @('-xf','fmt.tar.gz')
           $oiioConfigs = @(Get-ChildItem "$d/oiio/lib/cmake/OpenImageIO" -Filter '*.cmake' -File)
           if (!$oiioConfigs.Count) { throw 'Missing exported OpenImageIO CMake configuration' }
           foreach ($cfg in $oiioConfigs) {
             $old = Get-Content -LiteralPath $cfg.FullName -Raw
             $new = $old -replace '(?i)[A-Z]:[/\\]a[/\\]_temp[/\\]blender36-oiio[/\\]oiio-out(?=[/\\])', "$d/oiio"
+            $new = $new -replace '(?i)[A-Z]:[/\\]a[/\\]_temp[/\\]blender36-oiio[/\\]sdk[/\\]fmt[/\\]include', "$work/fmt-9.1.0/include"
             foreach ($name in 'openexr','imath','zlib') {
               $new = $new -replace "(?i)[A-Z]:[/\\]a[/\\]_temp[/\\]blender36-oiio[/\\]sdk[/\\]$name(?=[/\\])", "$d/image/$name"
             }
