@@ -1,0 +1,120 @@
+name: Build Blender 3.6 OpenEXR dependencies on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-openexr.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  image-deps:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Build and test upstream zlib, Imath and OpenEXR
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unexpected runner: $env:RUNNER_ARCH" }
+          $work = Join-Path $env:RUNNER_TEMP 'image-deps'
+          $out = Join-Path $env:RUNNER_TEMP 'blender-image-deps-arm64'
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command, [string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          function Fetch([string]$url,[string]$file,[string]$sha) {
+            Invoke-WebRequest -Uri $url -OutFile $file
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) { throw "Checksum mismatch: $file" }
+          }
+          Fetch 'https://zlib.net/fossils/zlib-1.2.13.tar.gz' 'zlib.tar.gz' 'b3a24de97a8fdbc835b9833169501030b8977031bcb54b3b3ac13740f846ab30'
+          Fetch 'https://codeload.github.com/AcademySoftwareFoundation/Imath/tar.gz/refs/tags/v3.1.7' 'imath.tar.gz' 'bff1fa140f4af0e7f02c6cb78d41b9a7d5508e6bcdfda3a583e35460eb6d4b47'
+          Fetch 'https://codeload.github.com/AcademySoftwareFoundation/openexr/tar.gz/refs/tags/v3.1.7' 'openexr.tar.gz' '78dbca39115a1c526e6728588753955ee75fa7f5bb1a6e238bed5b6d66f91fd7'
+          Fetch 'https://raw.githubusercontent.com/blender/blender/v3.6.23/build_files/build_environment/patches/openexr_b18905772e.diff' 'openexr.patch' 'f1f095b0e19d73878d6c2167917a8c6e9d1e9b5fba3fca5c0908ffe1bb496b2c'
+          foreach ($tar in 'zlib.tar.gz','imath.tar.gz','openexr.tar.gz') { Run tar.exe @('-xf',$tar) }
+          Push-Location openexr-3.1.7
+          Run git @('apply','--check','../openexr.patch')
+          Run git @('apply','../openexr.patch')
+          Pop-Location
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          New-Item -ItemType Directory -Force probe | Out-Null
+          @'
+          cmake_minimum_required(VERSION 3.16)
+          project(Arm64OpenEXRProbe LANGUAGES CXX)
+          find_package(OpenEXR CONFIG REQUIRED)
+          add_executable(probe probe.cc)
+          target_link_libraries(probe PRIVATE OpenEXR::OpenEXR)
+          '@ | Set-Content probe/CMakeLists.txt
+          @'
+          #include <OpenEXR/ImfRgbaFile.h>
+          #if !defined(_M_ARM64) || defined(_M_ARM64EC)
+          #error Native ARM64 required
+          #endif
+          int main() {
+            using namespace OPENEXR_IMF_NAMESPACE;
+            Rgba in(0.5f, 0.25f, 0.75f, 1.0f), out;
+            {
+              RgbaOutputFile file("roundtrip.exr", 1, 1, WRITE_RGBA);
+              file.setFrameBuffer(&in, 1, 1);
+              file.writePixels(1);
+            }
+            RgbaInputFile file("roundtrip.exr");
+            file.setFrameBuffer(&out, 1, 1);
+            file.readPixels(0);
+            return float(out.r) == 0.5f && float(out.a) == 1.0f ? 0 : 1;
+          }
+          '@ | Set-Content probe/probe.cc
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cmake -S zlib-1.2.13 -B build-zlib -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$out/zlib"
+          if errorlevel 1 exit /b 1
+          cmake --build build-zlib --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cmake -S Imath-3.1.7 -B build-imath -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$out/imath" -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DIMATH_LIB_SUFFIX:STRING=
+          if errorlevel 1 exit /b 1
+          cmake --build build-imath --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cmake -S openexr-3.1.7 -B build-openexr -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$out/openexr" -DImath_DIR="$out/imath/lib/cmake/Imath" -DZLIB_LIBRARY="$out/zlib/lib/zlibstatic.lib" -DZLIB_INCLUDE_DIR="$out/zlib/include" -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DOPENEXR_BUILD_BOTH_STATIC_SHARED=OFF -DOPENEXR_INSTALL_TOOLS=OFF -DOPENEXR_INSTALL_EXAMPLES=OFF -DOPENEXR_LIB_SUFFIX:STRING=
+          if errorlevel 1 exit /b 1
+          cmake --build build-openexr --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cmake -S probe -B build-probe -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$out/openexr;$out/imath;$out/zlib" -DZLIB_LIBRARY="$out/zlib/lib/zlibstatic.lib" -DZLIB_INCLUDE_DIR="$out/zlib/include"
+          if errorlevel 1 exit /b 1
+          cmake --build build-probe --parallel 4
+          "@ | Set-Content build-native.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build-native.cmd')
+          $env:PATH = "$out\openexr\bin;$out\imath\bin;$out\zlib\bin;$env:PATH"
+          Run (Join-Path $work 'build-probe/probe.exe') @()
+          Write-Output 'OpenEXR smoke test passed: wrote and read a 1-pixel EXR.'
+          $dumpbin = Get-Content 'dumpbin-path.txt' -TotalCount 1
+          $files = @(Get-ChildItem -Recurse -File $out | Where-Object { $_.Extension -in '.dll','.exe','.lib' })
+          if ($files.Count -lt 8) { throw 'Incomplete image libraries' }
+          foreach ($file in $files) {
+            $headers = & $dumpbin /headers $file.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $($file.Name)" }
+            $machines = @($headers | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if (!$machines.Count -or ($machines | Where-Object { $_ -ne 'AA64' })) {
+              throw "Non-ARM64 or unrecognized archive/image $($file.Name): $machines"
+            }
+          }
+          Write-Output "Verified $($files.Count) native ARM64 image-library binaries."
+          foreach ($pair in @(@('zlib-1.2.13/README','zlib'),@('Imath-3.1.7/LICENSE.md','imath'),@('openexr-3.1.7/LICENSE.md','openexr'))) {
+            Copy-Item -LiteralPath $pair[0] -Destination (Join-Path $out ($pair[1] + '-LICENSE.txt'))
+          }
+      - name: Upload verified image dependencies only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-image-deps-windows-arm64-release
+          path: ${{ runner.temp }}/blender-image-deps-arm64
+          if-no-files-found: error
+          retention-days: 7
