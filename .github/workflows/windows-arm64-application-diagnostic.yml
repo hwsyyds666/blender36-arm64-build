@@ -184,11 +184,13 @@ jobs:
           $platform = 'blender-3.6.23/build_files/cmake/platform/platform_win32.cmake'
           $content = Get-Content -LiteralPath $platform -Raw
           if (!$content.Contains('/libgmp-10.lib') -or !$content.Contains('/libgmpxx.lib')) { throw 'Expected GMP CMake paths absent' }
-          $content.Replace('LIBDIR/gmp/lib/libgmp-10.lib',$coreLib).Replace('LIBDIR/gmp/lib/libgmpxx.lib',$cppLib.Replace('\','/')) | Set-Content -LiteralPath $platform -Encoding utf8
+          $fixed = $content.Replace('${LIBDIR}/gmp/lib/libgmp-10.lib',$coreLib).Replace('${LIBDIR}/gmp/lib/libgmpxx.lib',$cppLib.Replace('\','/'))
+          if ($fixed -eq $content -or $fixed.Contains('/libgmp-10.lib')) { throw 'GMP link edit did not apply' }
+          $fixed | Set-Content -LiteralPath $platform -Encoding utf8
           $creator = 'blender-3.6.23/source/creator/CMakeLists.txt'
           $content = Get-Content -LiteralPath $creator -Raw
           if (!$content.Contains('/libgmp-10.dll') -or !$content.Contains('/libgmpxx.dll')) { throw 'Expected GMP install names absent' }
-          $content.Replace('LIBDIR/gmp/lib/libgmp-10.dll',$coreDll).Replace('LIBDIR/gmp/lib/libgmpxx.dll',$cppDll) | Set-Content -LiteralPath $creator -Encoding utf8
+          $content.Replace('${LIBDIR}/gmp/lib/libgmp-10.dll',$coreDll).Replace('${LIBDIR}/gmp/lib/libgmpxx.dll',$cppDll) | Set-Content -LiteralPath $creator -Encoding utf8
           $env:PATH = "$(Split-Path $coreDll -Parent);$(Split-Path $cppDll -Parent);$env:PATH"
           @"
           @echo off
