@@ -1,0 +1,103 @@
+name: Build Blender 3.6 FFTW on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-fftw.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fftw:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Compile and exercise native double and float FFTW 3.3.10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unexpected runner: $env:RUNNER_ARCH" }
+          $work = Join-Path $env:RUNNER_TEMP 'fftw-build'
+          $out = Join-Path $env:RUNNER_TEMP 'blender36-fftw-arm64'
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          Run curl.exe @('-fLSs','--retry','2','-o','fftw.tar.gz','https://www.fftw.org/fftw-3.3.10.tar.gz')
+          if ((Get-FileHash -LiteralPath fftw.tar.gz -Algorithm SHA256).Hash -ne '56c932549852cddcfafdab3820b0200c7742675be92179e59e6215b340e26467') { throw 'FFTW hash mismatch' }
+          Run tar.exe @('-xf','fftw.tar.gz')
+          $cmake = 'fftw-3.3.10/CMakeLists.txt'
+          $old = 'target_compile_definitions (__FFTW__ PRIVATE /bigobj)'.Replace('__FFTW__','$'+'{fftw3_lib}')
+          $body = Get-Content $cmake -Raw
+          if (!$body.Contains($old)) { throw 'Expected FFTW /bigobj line not found' }
+          $body.Replace($old,$old.Replace('target_compile_definitions','target_compile_options')) | Set-Content $cmake -NoNewline
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          @'
+          #include <fftw3.h>
+          #include <math.h>
+          #include <stdio.h>
+          #include <string.h>
+          #if !defined(_M_ARM64) || defined(_M_ARM64EC)
+          #error Native ARM64 required
+          #endif
+          int main(void) {
+            const char *v = "fftw-3.3.10";
+            printf("Double: %s. Float: %s.\n", fftw_version, fftwf_version);
+            if (strncmp(fftw_version, v, strlen(v)) || strncmp(fftwf_version, v, strlen(v))) return 1;
+            fftw_complex a[4] = {{1,0},{1,0},{1,0},{1,0}}, b[4] = {{0}};
+            fftwf_complex c[4] = {{2,0},{2,0},{2,0},{2,0}}, d[4] = {{0}};
+            fftw_plan p = fftw_plan_dft_1d(4, a, b, FFTW_FORWARD, FFTW_ESTIMATE);
+            fftwf_plan q = fftwf_plan_dft_1d(4, c, d, FFTW_FORWARD, FFTW_ESTIMATE);
+            if (!p || !q) return 2;
+            fftw_execute(p);
+            fftwf_execute(q);
+            fftw_destroy_plan(p);
+            fftwf_destroy_plan(q);
+            return fabs(b[0][0]-4) < 1e-9 && fabs(b[1][0]) < 1e-9 &&
+                   fabsf(d[0][0]-8) < 1e-5f && fabsf(d[1][0]) < 1e-5f ? 0 : 3;
+          }
+          '@ | Set-Content probe.c -Encoding ascii
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cmake -S fftw-3.3.10 -B build-double -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$out" -DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=ON -DENABLE_FLOAT=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build-double --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cmake -S fftw-3.3.10 -B build-float -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$out" -DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=ON -DENABLE_FLOAT=ON
+          if errorlevel 1 exit /b 1
+          cmake --build build-float --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cl /nologo /O2 /MD /DFFTW_DLL /I "$out/include" probe.c /link "$out/lib/fftw3.lib" "$out/lib/fftw3f.lib"
+          "@ | Set-Content build-native.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build-native.cmd')
+          $env:PATH = "$out\bin;$env:PATH"
+          Run (Join-Path $work 'probe.exe') @()
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          foreach ($p in 'bin/fftw3.dll','bin/fftw3f.dll','lib/fftw3.lib','lib/fftw3f.lib') {
+            $path = Join-Path $out $p
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Expected FFTW native file missing: $path" }
+            $h = & $dumpbin /headers $path
+            if ($LASTEXITCODE -ne 0) { throw "Cannot read $path" }
+            $m = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw "Not ARM64: $p ($m)" }
+          }
+          Copy-Item "$out/bin/fftw3.dll","$out/bin/fftw3f.dll" "$out/lib"
+          Copy-Item fftw-3.3.10/COPYING "$out/LICENSE-fftw.txt"
+          Write-Output 'All four FFTW library binaries are ARM64; both FFT precisions passed.'
+      - name: Upload verified FFTW libraries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-fftw-windows-arm64-release
+          path: ${{ runner.temp }}/blender36-fftw-arm64
+          if-no-files-found: error
+          retention-days: 7
