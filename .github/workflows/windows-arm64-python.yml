@@ -68,6 +68,31 @@ jobs:
             $pe = [BitConverter]::ToInt32($bytes,60)
             if ($pe -lt 64 -or $pe -gt ($bytes.Length-24) -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550) { throw "Invalid PE header: $($file.Name)" }
             $arch = [BitConverter]::ToUInt16($bytes,$pe+4)
+            if ($arch -ne 0xaa64 -and $file.Name -match '^(vcruntime140(_1)?|msvcp140(_[12])?)\.dll$') {
+              $redistRoot = Join-Path $vs 'VC\Redist\MSVC'
+              $armRedist = @(
+                Get-ChildItem $redistRoot -Directory |
+                  Where-Object { $_.Name -match '^\d+(\.\d+)+$' } |
+                  Sort-Object { [version]$_.Name } -Descending |
+                  ForEach-Object {
+                    $armDir = Join-Path $_.FullName 'arm64'
+                    if (Test-Path $armDir) { Get-ChildItem $armDir -File -Recurse -Filter $file.Name }
+                  } |
+                  Where-Object {
+                    $b = [IO.File]::ReadAllBytes($_.FullName)
+                    if ($b.Length -ge 64 -and [BitConverter]::ToUInt16($b,0) -eq 0x5a4d) {
+                      $off = [BitConverter]::ToInt32($b,60)
+                      $off -ge 64 -and $off -le ($b.Length-24) -and [BitConverter]::ToUInt32($b,$off) -eq 0x4550 -and [BitConverter]::ToUInt16($b,$off+4) -eq 0xaa64
+                    }
+                  }
+              )
+              if (!$armRedist.Count) { throw "No native ARM64 redistributable exists for $($file.Name)" }
+              Copy-Item -LiteralPath $armRedist[0].FullName -Destination $file.FullName -Force
+              $bytes = [IO.File]::ReadAllBytes($file.FullName)
+              $pe = [BitConverter]::ToInt32($bytes,60)
+              $arch = [BitConverter]::ToUInt16($bytes,$pe+4)
+              Write-Output "Replaced foreign CRT DLL with native ARM64: $($file.Name)"
+            }
             if ($arch -ne 0xaa64) { throw ('Non-ARM64 payload: {0} / 0x{1:X4}' -f $file.Name,$arch) }
           }
           & .\python.exe -c 'import ssl, ctypes, sqlite3, zlib, bz2, lzma'
