@@ -173,6 +173,12 @@ jobs:
               raise SystemExit('Unexpected timing architecture branches')
           text = text.replace(condition, '#elif defined(_M_ARM64) && defined(ARCH_OS_WINDOWS)\n    return static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());\n' + condition)
           p.write_text(text)
+          values = Path('OpenUSD-23.11/pxr/base/tf/pxrDoubleConversion/utils.h')
+          text = values.read_text()
+          pattern = 'defined(__AARCH64EL__) || defined(__aarch64__)'
+          if text.count(pattern) != 1:
+              raise SystemExit('Double-conversion does not match the pinned USD source')
+          values.write_text(text.replace(pattern, pattern + ' || defined(_M_ARM64)'))
           '@ | Set-Content -LiteralPath arm64-usd-fixes.py -Encoding utf8
           Run $py @('arm64-usd-fixes.py')
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -198,7 +204,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake -S OpenUSD-23.11 -B usd-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$pfx" -DCMAKE_CXX_STANDARD=17 -DBUILD_SHARED_LIBS=ON -DPXR_BUILD_MONOLITHIC=ON -DPXR_BUILD_TESTS=OFF -DPXR_BUILD_EXAMPLES=OFF -DPXR_BUILD_TUTORIALS=OFF -DPXR_BUILD_USDVIEW=OFF -DPXR_BUILD_USD_TOOLS=OFF -DPXR_ENABLE_PYTHON_SUPPORT=ON -DPXR_ENABLE_MATERIALX_SUPPORT=ON -DPXR_ENABLE_OPENVDB_SUPPORT=ON -DPXR_ENABLE_GL_SUPPORT=ON -DPXR_BUILD_OPENIMAGEIO_PLUGIN=ON -DPXR_BUILD_OPENCOLORIO_PLUGIN=OFF -DPXR_ENABLE_PRECOMPILED_HEADERS=OFF -DBoost_ROOT="$sdk/boost" -DBOOST_ROOT="$sdk/boost" -DBOOST_LIBRARYDIR="$sdk/boost/lib" -DBoost_ARCHITECTURE=-a64 -DBoost_USE_STATIC_LIBS=OFF -DBoost_USE_DEBUG_LIBS=OFF -DPython3_EXECUTABLE="$py" -DPython3_ROOT_DIR="$pyRoot" -DPython3_INCLUDE_DIR="$pyRoot/include" -DPython3_LIBRARY="$pyRoot/libs/python310.lib" -DPython3_FIND_REGISTRY=NEVER -DTBB_ROOT_DIR="$sdk/tbb" -DTBB_tbb_LIBRARY_RELEASE="$sdk/tbb/lib/tbb.lib" -DOPENSUBDIV_ROOT_DIR="$sdk/opensubdiv" -DOIIO_LOCATION="$sdk/openimageio" -DOpenImageIO_ROOT="$sdk/openimageio" -DOPENVDB_LOCATION="$sdk/openvdb" -DOPENVDB_LIBRARY="$sdk/openvdb/lib/openvdb.lib" -DMaterialX_ROOT="$mx" -DImath_DIR="$imathPath"
           if errorlevel 1 exit /b 1
-          cmake --build usd-build --target install --parallel 3 -- -k 8
+          cmake --build usd-build --target install --parallel 3 -- -k 24
           if errorlevel 1 exit /b 1
           dumpbin /headers "%~dp0out\usd\lib\usd_ms.dll" > usd-headers.txt
           if errorlevel 1 exit /b 1
@@ -232,6 +238,14 @@ jobs:
           path: ${{ runner.temp }}/bl36-usd-repair/out/
           if-no-files-found: error
           retention-days: 7
+      - name: Preserve the successfully built native MaterialX if USD fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: checkpoint-materialx1387-cp310-arm64
+          path: ${{ runner.temp }}/bl36-usd-repair/out/materialx/
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Preserve actual build logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
