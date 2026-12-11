@@ -32,7 +32,7 @@ jobs:
           Run git @('remote','add','origin','https://projects.blender.org/blender/lib-windows_arm64.git')
           Run git @('fetch','--depth','1','origin',$commit)
           $all = @(Run git @('ls-tree','--name-only',$commit))
-          $wanted = @('alembic','ffmpeg','haru','openal','opencollada','opensubdiv','potrace','sdl','usd')
+          $wanted = @('alembic','ffmpeg','haru','openal','opencollada','opensubdiv','potrace','sdl','usd','xml2')
           $dirs = @($wanted | Where-Object { $_ -in $all })
           $absent = @($wanted | Where-Object { $_ -notin $dirs })
           Write-Output "Present: $dirs"
