@@ -1,0 +1,128 @@
+name: Build Blender 3.6 OpenColorIO on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-opencolorio.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ocio:
+    runs-on: windows-11-arm
+    timeout-minutes: 85
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve verified OpenEXR support libraries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-image-deps-windows-arm64-release
+          run-id: 48775316101
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-ocio-image
+      - name: Retrieve verified native Python
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cpython-3.10.13-windows-arm64-release
+          run-id: 48771984919
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-ocio-python
+      - name: Build pinned OpenColorIO 2.2.0 and verify a Python color transform
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Wrong runner: $env:RUNNER_ARCH" }
+          $work = (Join-Path $env:RUNNER_TEMP 'bl36-ocio').Replace('\','/')
+          $d = (Join-Path $env:RUNNER_TEMP 'bl36-ocio-image').Replace('\','/')
+          $py = (Join-Path $env:RUNNER_TEMP 'bl36-ocio-python/python.exe').Replace('\','/')
+          $out = "$work/ocio-out"
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          function Fetch([string]$uri,[string]$file,[string]$sha) {
+            Run curl.exe @('-fLSs','--retry','2','-o',$file,$uri)
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) { throw "Checksum mismatch: $file" }
+          }
+          Fetch 'https://codeload.github.com/AcademySoftwareFoundation/OpenColorIO/tar.gz/refs/tags/v2.2.0' 'ocio.tar.gz' '81e3b6e0e432d20347b6396c376f9fbeceac31c2cbefe2882d83112a5b0a8123'
+          Fetch 'https://codeload.github.com/imageworks/pystring/tar.gz/refs/tags/v1.1.3' 'pystring.tar.gz' '358a56e756e701836b69a31c75d3d9d41c34d447cf7b3775bbd5620dcd3203d9'
+          Fetch 'https://codeload.github.com/jbeder/yaml-cpp/tar.gz/refs/tags/yaml-cpp-0.7.0' 'yaml.tar.gz' '43e6a9fcb146ad871515f0d0873947e5d497a1c9c60c58cb102a97b47208b7c3'
+          Fetch 'https://codeload.github.com/zlib-ng/minizip-ng/tar.gz/refs/tags/3.0.7' 'zip.tar.gz' '39981a0db1bb6da504909bce63d7493286c5e50825c056564544c990d15c55cf'
+          Fetch 'https://codeload.github.com/libexpat/libexpat/tar.gz/refs/tags/R_2_5_0' 'expat.tar.gz' 'ab00ee05c7067fd10a35c5d2a4922ebba746ddd50ff83b79c828da17bbdf1757'
+          Fetch 'https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz' 'bzip2.tar.gz' 'ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269'
+          Fetch 'https://codeload.github.com/pybind/pybind11/tar.gz/refs/tags/v2.10.1' 'pybind11.tar.gz' '111014b516b625083bef701df7880f78c2243835abdb263065b6b59b960b6bad'
+          Fetch 'https://raw.githubusercontent.com/blender/blender/v3.6.23/build_files/build_environment/patches/opencolorio.diff' 'ocio.patch' '55e45d6cc2c86574ddd3c2aa4c6e937244ee3d204ac5a298b0a0437a6a89457b'
+          Fetch 'https://raw.githubusercontent.com/blender/blender/v3.6.23/build_files/build_environment/patches/cmakelists_pystring.txt' 'pystring-setup.txt' '2cefd14aed63d4ead1c9263f61c17f3c12bdf4ef5ca78e9503a26f31689c7178'
+          foreach ($tar in 'ocio','pystring','yaml','zip','expat','bzip2','pybind11') { Run tar.exe @('-xf',"$tar.tar.gz") }
+          Copy-Item pystring-setup.txt pystring-1.1.3/CMakeLists.txt
+          Push-Location OpenColorIO-2.2.0
+          # The other patch hunk only forwards macOS flags to an unused downloaded pystring project.
+          Run git @('apply','--check','--include=src/OpenColorIO/FileRules.cpp','../ocio.patch')
+          Run git @('apply','--include=src/OpenColorIO/FileRules.cpp','../ocio.patch')
+          Pop-Location
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Missing native ARM64 MSVC' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          $common = '-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP=TRUE'
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          pushd bzip2-1.0.8
+          cl /nologo /c /O2 /MD blocksort.c huffman.c crctable.c randtable.c compress.c decompress.c bzlib.c
+          if errorlevel 1 exit /b 1
+          lib /nologo /OUT:bz2.lib blocksort.obj huffman.obj crctable.obj randtable.obj compress.obj decompress.obj bzlib.obj
+          if errorlevel 1 exit /b 1
+          popd
+          cmake -S pystring-1.1.3 -B build-pystring $common -DCMAKE_INSTALL_PREFIX="$work/pystring"
+          if errorlevel 1 exit /b 1
+          cmake --build build-pystring --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cmake -S yaml-cpp-yaml-cpp-0.7.0 -B build-yaml $common -DCMAKE_INSTALL_PREFIX="$work/yaml" -DYAML_BUILD_SHARED_LIBS=OFF -DYAML_CPP_BUILD_TESTS=OFF -DYAML_CPP_BUILD_TOOLS=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build-yaml --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cmake -S libexpat-R_2_5_0/expat -B build-expat $common -DCMAKE_INSTALL_PREFIX="$work/expat" -DEXPAT_SHARED_LIBS=OFF -DEXPAT_BUILD_DOCS=OFF -DEXPAT_BUILD_EXAMPLES=OFF -DEXPAT_BUILD_TESTS=OFF -DEXPAT_BUILD_TOOLS=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build-expat --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cmake -S minizip-ng-3.0.7 -B build-zip $common -DCMAKE_INSTALL_PREFIX="$work/minizip" -DCMAKE_INSTALL_INCLUDEDIR=include/minizip-ng -DBUILD_SHARED_LIBS=OFF -DMZ_FETCH_LIBS=OFF -DMZ_LIBCOMP=OFF -DMZ_PKCRYPT=OFF -DMZ_WZAES=OFF -DMZ_OPENSSL=OFF -DMZ_SIGNING=OFF -DMZ_LZMA=OFF -DMZ_ZSTD=OFF -DMZ_BZIP2=ON -DBZIP2_LIBRARY="$work/bzip2-1.0.8/bz2.lib" -DBZIP2_INCLUDE_DIR="$work/bzip2-1.0.8" -DZLIB_LIBRARY="$d/zlib/lib/zlibstatic.lib" -DZLIB_INCLUDE_DIR="$d/zlib/include"
+          if errorlevel 1 exit /b 1
+          cmake --build build-zip --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cmake -S pybind11-2.10.1 -B build-pybind $common -DCMAKE_INSTALL_PREFIX="$work/pybind11" -DPYBIND11_TEST=OFF -DPYBIND11_NOPYTHON=ON
+          if errorlevel 1 exit /b 1
+          cmake --build build-pybind --target install
+          if errorlevel 1 exit /b 1
+          cmake -S OpenColorIO-2.2.0 -B build-ocio $common -DCMAKE_INSTALL_PREFIX="$out" -DOCIO_BUILD_APPS=OFF -DOCIO_BUILD_PYTHON=ON -DOCIO_BUILD_NUKE=OFF -DOCIO_BUILD_JAVA=OFF -DOCIO_BUILD_DOCS=OFF -DOCIO_BUILD_TESTS=OFF -DOCIO_BUILD_GPU_TESTS=OFF -DOCIO_USE_SSE=OFF -DOCIO_INSTALL_EXT_PACKAGES=NONE -DBUILD_SHARED_LIBS=ON "-DCMAKE_CXX_FLAGS=/bigobj /DIMATH_DLL" -Dexpat_ROOT="$work/expat" -Dexpat_DIR="$work/expat/lib/cmake/expat-2.5.0" -Dyaml-cpp_ROOT="$work/yaml" -Dyaml-cpp_DIR="$work/yaml/lib/cmake/yaml-cpp" -Dpystring_ROOT="$work/pystring" -DImath_DIR="$d/imath/lib/cmake/Imath" -Dminizip-ng_ROOT="$work/minizip" -Dminizip-ng_INCLUDE_DIR="$work/minizip/include" -Dminizip-ng_LIBRARY="$work/minizip/lib/libminizip.lib" -DZLIB_LIBRARY="$d/zlib/lib/zlibstatic.lib" -DZLIB_INCLUDE_DIR="$d/zlib/include" -DBZIP2_LIBRARY="$work/bzip2-1.0.8/bz2.lib" -DBZIP2_INCLUDE_DIR="$work/bzip2-1.0.8" -DPython_EXECUTABLE="$py" -Dpybind11_DIR="$work/pybind11/share/cmake/pybind11"
+          if errorlevel 1 exit /b 1
+          cmake --build build-ocio --target install --parallel 3
+          "@ | Set-Content build.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build.cmd')
+          $modules = @(Get-ChildItem $out -Recurse -File -Filter 'PyOpenColorIO*.pyd')
+          if ($modules.Count -ne 1) { throw 'Native PyOpenColorIO binding missing or ambiguous' }
+          $env:PYTHONPATH = $modules[0].Directory.FullName
+          Run $py @('-c',"import os; h=[os.add_dll_directory(p) for p in [r'$out/bin',r'$d/imath/bin']]; import PyOpenColorIO as o; assert o.GetVersion() == '2.2.0'; t=o.ExponentTransform(value=[2.,2.,2.,1.]); p=o.Config.CreateRaw().getProcessor(t).getDefaultCPUProcessor(); assert all(abs(x-y) < 1e-5 for x,y in zip(p.applyRGB([0.25, 0.5, 0.75]), [0.0625, 0.25, 0.5625]))")
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          $files = @(Get-ChildItem $out -Recurse -File | Where-Object { $_.Extension -in '.lib','.dll','.exe','.pyd' })
+          if ($files.Count -lt 3) { throw 'Incomplete OpenColorIO output' }
+          foreach ($file in $files) {
+            $h = & $dumpbin /headers $file.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Cannot parse: $($file.FullName)" }
+            $m = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw "Not ARM64: $($file.Name) ($m)" }
+          }
+          Write-Output "OpenColorIO 2.2 native Python color transform passed; verified $($files.Count) ARM64 binaries."
+      - name: Upload native OpenColorIO SDK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-opencolorio-windows-arm64-release
+          path: ${{ runner.temp }}/bl36-ocio/ocio-out
+          if-no-files-found: error
+          retention-days: 7
