@@ -28,6 +28,25 @@ scene.render.filepath = str(out / "cycles-denoised.png")
 bpy.ops.render.render(write_still=True)
 assert (out / "cycles-denoised.png").stat().st_size > 128, "No Cycles output"
 
+usd_file = out / "arm64-interop.usda"
+assert bpy.ops.wm.usd_export(filepath=str(usd_file)) == {"FINISHED"}
+assert usd_file.stat().st_size > 64
+from pxr import Usd, UsdGeom
+import MaterialX
+
+usd_stage = Usd.Stage.Open(str(usd_file))
+assert usd_stage
+meshes = [prim.GetPath() for prim in usd_stage.Traverse() if prim.IsA(UsdGeom.Mesh)]
+assert meshes, "The exported USD stage contains no mesh"
+assert MaterialX.createDocument()
+before = set(bpy.data.objects)
+assert bpy.ops.wm.usd_import(filepath=str(usd_file)) == {"FINISHED"}
+imported = set(bpy.data.objects) - before
+assert any(obj.type == "MESH" for obj in imported), "USD importer created no mesh"
+for obj in imported:
+    bpy.data.objects.remove(obj, do_unlink=True)
+print("BLENDER36_USD_CP310_ROUNDTRIP_OK")
+
 scene.cycles.shading_system = True
 scene.cycles.use_denoising = False
 scene.view_settings.view_transform = "Raw"
@@ -61,17 +80,4 @@ assert numpy.count_nonzero((pixels[:, :, 0] > 0.5) & (pixels[:, :, 0] > 2 * pixe
     "Rendered pixels do not show the OSL shader's red emission"
 )
 bpy.ops.wm.save_as_mainfile(filepath=str(out / "arm64-verified.blend"))
-usd_file = out / "arm64-interop.usda"
-assert bpy.ops.wm.usd_export(filepath=str(usd_file)) == {"FINISHED"}
-assert usd_file.stat().st_size > 64
-from pxr import Usd, UsdGeom
-import MaterialX
-
-usd_stage = Usd.Stage.Open(str(usd_file))
-assert usd_stage
-meshes = [prim.GetPath() for prim in usd_stage.Traverse() if prim.IsA(UsdGeom.Mesh)]
-assert meshes, "The exported USD stage contains no mesh"
-assert MaterialX.createDocument()
-assert bpy.ops.wm.usd_import(filepath=str(usd_file)) == {"FINISHED"}
-print("BLENDER36_USD_CP310_ROUNDTRIP_OK")
 print("BLENDER36_ARM64_RUNTIME_OK")
