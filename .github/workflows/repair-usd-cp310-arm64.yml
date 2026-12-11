@@ -127,6 +127,13 @@ jobs:
           run-id: 48803768481
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bl36-sdk-candidates
+      - name: Restore the matching native MaterialX build checkpoint
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: checkpoint-materialx1387-cp310-arm64
+          run-id: 48861478934
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/usd-materialx-checkpoint
       - name: Configure and build native OpenUSD with the bundled Python ABI
         run: |
           $ErrorActionPreference='Stop'
@@ -151,11 +158,7 @@ jobs:
           Run $py @('assemble_verified_sdk.py',$inputs,$sdk,'--render-deps')
           Copy-Item -LiteralPath "$env:RUNNER_TEMP/bl36-sdk-candidates/opensubdiv" -Destination $sdk -Recurse
           Fetch 'https://codeload.github.com/PixarAnimationStudios/OpenUSD/tar.gz/refs/tags/v23.11' usd.tgz '2add389b121568f3dfb9b7e4f4551a6c8445ae353f1725a0753c8ce5639c4f83'
-          Fetch 'https://codeload.github.com/AcademySoftwareFoundation/MaterialX/tar.gz/refs/tags/v1.38.7' mx.tgz '54ea1193c77a8a3a5c80b5c00b1911d82985453f4d4d072737cf44b34325f6df'
-          Fetch 'https://codeload.github.com/pybind/pybind11/tar.gz/refs/tags/v2.10.1' pybind11.tgz ''
-          if ((Get-FileHash -LiteralPath pybind11.tgz -Algorithm MD5).Hash -ne 'ce07bfd5089245da7807b3faf6cbc878') { throw 'pybind11 source checksum differs from Blender pin' }
-          foreach ($f in 'usd.tgz','mx.tgz','pybind11.tgz') { Run tar.exe @('-xf',$f) }
-          Move-Item -LiteralPath pybind11-2.10.1 -Destination 'MaterialX-1.38.7/source/PyMaterialX/pinned-pybind11'
+          Run tar.exe @('-xf','usd.tgz')
           @'
           from pathlib import Path
           d = Path('OpenUSD-23.11/pxr/base/arch')
@@ -179,6 +182,13 @@ jobs:
           if text.count(pattern) != 1:
               raise SystemExit('Double-conversion does not match the pinned USD source')
           values.write_text(text.replace(pattern, pattern + ' || defined(_M_ARM64)'))
+          exr = Path('OpenUSD-23.11/pxr/imaging/hio/OpenEXR/OpenEXRCore/internal_dwa_simd.h')
+          text = exr.read_text()
+          pattern = '#if defined __SSE2__ || (_MSC_VER >= 1300 && !_M_CEE_PURE)'
+          if text.count(pattern) != 1:
+              raise SystemExit('Expected old DWA SIMD condition is missing')
+          text = text.replace(pattern, '#if !defined(_M_ARM64) && (defined(__SSE2__) || (_MSC_VER >= 1300 && !_M_CEE_PURE && (defined(_M_IX86) || defined(_M_X64))))')
+          exr.write_text(text)
           '@ | Set-Content -LiteralPath arm64-usd-fixes.py -Encoding utf8
           Run $py @('arm64-usd-fixes.py')
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -187,6 +197,10 @@ jobs:
           $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvarsall.bat'
           $pyRoot="$sdk/python/310"
           $mx="$work/out/materialx"
+          New-Item -ItemType Directory -Path "$work/out" | Out-Null
+          $cachedMx = Join-Path $env:RUNNER_TEMP 'usd-materialx-checkpoint'
+          if (!(Test-Path "$cachedMx/bin/MaterialXGenMsl.dll") -or !(Test-Path "$cachedMx/python/MaterialX/__init__.py")) { throw 'Incomplete native MaterialX checkpoint' }
+          Copy-Item -LiteralPath $cachedMx -Destination $mx -Recurse
           $pfx="$work/out/usd"
           $imathDir=@(Get-ChildItem "$sdk/imath" -Recurse -File -Filter ImathConfig.cmake)
           if ($imathDir.Count -ne 1) { throw 'Expected one Imath CMake config' }
@@ -198,11 +212,9 @@ jobs:
           call "$vcvars" arm64
           if errorlevel 1 exit /b 1
           if /i not "%VSCMD_ARG_TGT_ARCH%"=="arm64" exit /b 1
-          cmake -S MaterialX-1.38.7 -B mx-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$mx" -DMATERIALX_BUILD_PYTHON=ON -DMATERIALX_BUILD_RENDER=ON -DMATERIALX_BUILD_SHARED_LIBS=ON -DMATERIALX_BUILD_TESTS=OFF -DMATERIALX_INSTALL_PYTHON=OFF -DMATERIALX_PYTHON_LTO=OFF -DMATERIALX_PYTHON_VERSION=3.10 -DMATERIALX_PYTHON_EXECUTABLE="$py" -DPYTHON_EXECUTABLE="$py" -DPYTHON_LIBRARY="$pyRoot/libs/python310.lib" -DPYTHON_INCLUDE_DIR="$pyRoot/include" -DMATERIALX_PYTHON_PYBIND11_DIR="$work/MaterialX-1.38.7/source/PyMaterialX/pinned-pybind11"
-          if errorlevel 1 exit /b 1
-          cmake --build mx-build --target install --parallel 3
-          if errorlevel 1 exit /b 1
           cmake -S OpenUSD-23.11 -B usd-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$pfx" -DCMAKE_CXX_STANDARD=17 -DBUILD_SHARED_LIBS=ON -DPXR_BUILD_MONOLITHIC=ON -DPXR_BUILD_TESTS=OFF -DPXR_BUILD_EXAMPLES=OFF -DPXR_BUILD_TUTORIALS=OFF -DPXR_BUILD_USDVIEW=OFF -DPXR_BUILD_USD_TOOLS=OFF -DPXR_ENABLE_PYTHON_SUPPORT=ON -DPXR_ENABLE_MATERIALX_SUPPORT=ON -DPXR_ENABLE_OPENVDB_SUPPORT=ON -DPXR_ENABLE_GL_SUPPORT=ON -DPXR_BUILD_OPENIMAGEIO_PLUGIN=ON -DPXR_BUILD_OPENCOLORIO_PLUGIN=OFF -DPXR_ENABLE_PRECOMPILED_HEADERS=OFF -DBoost_ROOT="$sdk/boost" -DBOOST_ROOT="$sdk/boost" -DBOOST_LIBRARYDIR="$sdk/boost/lib" -DBoost_ARCHITECTURE=-a64 -DBoost_USE_STATIC_LIBS=OFF -DBoost_USE_DEBUG_LIBS=OFF -DPython3_EXECUTABLE="$py" -DPython3_ROOT_DIR="$pyRoot" -DPython3_INCLUDE_DIR="$pyRoot/include" -DPython3_LIBRARY="$pyRoot/libs/python310.lib" -DPython3_FIND_REGISTRY=NEVER -DTBB_ROOT_DIR="$sdk/tbb" -DTBB_tbb_LIBRARY_RELEASE="$sdk/tbb/lib/tbb.lib" -DOPENSUBDIV_ROOT_DIR="$sdk/opensubdiv" -DOIIO_LOCATION="$sdk/openimageio" -DOpenImageIO_ROOT="$sdk/openimageio" -DOPENVDB_LOCATION="$sdk/openvdb" -DOPENVDB_LIBRARY="$sdk/openvdb/lib/openvdb.lib" -DMaterialX_ROOT="$mx" -DImath_DIR="$imathPath"
+          if errorlevel 1 exit /b 1
+          ninja -C usd-build pxr/imaging/hio/CMakeFiles/hio.dir/OpenEXR/openexr-c.c.obj
           if errorlevel 1 exit /b 1
           cmake --build usd-build --target install --parallel 3 -- -k 24
           if errorlevel 1 exit /b 1
