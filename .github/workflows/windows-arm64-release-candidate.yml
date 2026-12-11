@@ -162,6 +162,13 @@ jobs:
           run-id: 48836390338
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bl36-linked-checkpoint
+      - name: Restore original-version native MaterialX and Python bindings
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: diagnostics-materialx-1.38.6-native-with-cp310
+          run-id: 48849973067
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-materialx
       - name: Recreate installer inputs around the linked native Blender executable
         id: native-compile
         run: |
@@ -205,16 +212,10 @@ jobs:
           Run curl.exe @('-fLSs','--retry','3','-o','openxr.tar.gz','https://codeload.github.com/KhronosGroup/OpenXR-SDK/tar.gz/refs/tags/release-1.0.22')
           if ((Get-FileHash -LiteralPath openxr.tar.gz -Algorithm MD5).Hash -ne 'a2623ebab3d0b340bc16311b14f02075') { throw 'OpenXR source differs from Blender 3.6.23 pin' }
           Run tar.exe @('-xf','openxr.tar.gz')
-          Run curl.exe @('-fLSs','--retry','3','-o','materialx.tar.gz','https://codeload.github.com/AcademySoftwareFoundation/MaterialX/tar.gz/refs/tags/v1.38.6')
-          if ((Get-FileHash -LiteralPath materialx.tar.gz -Algorithm MD5).Hash -ne 'd49c9fdef34b5702fc60058d3e1864f2') { throw 'MaterialX source differs from Blender 3.6.23 pin' }
-          Run curl.exe @('-fLSs','--retry','3','-o','pybind11.tar.gz','https://codeload.github.com/pybind/pybind11/tar.gz/refs/tags/v2.10.1')
-          if ((Get-FileHash -LiteralPath pybind11.tar.gz -Algorithm MD5).Hash -ne 'ce07bfd5089245da7807b3faf6cbc878') { throw 'pybind11 source differs from Blender 3.6.23 pin' }
-          Run tar.exe @('-xf','materialx.tar.gz')
-          Run tar.exe @('-xf','pybind11.tar.gz')
-          Move-Item -LiteralPath pybind11-2.10.1 -Destination 'MaterialX-1.38.6/source/PyMaterialX/pinned-pybind11'
-          $pyMx = "$sdk/python/310"
-          if (!(Test-Path "$pyMx/libs/python310.lib" -PathType Leaf) -or !(Test-Path "$pyMx/include/Python.h" -PathType Leaf)) { throw 'Native Python 3.10 dev files required to build MaterialX' }
           $mxRoot = "$sdk/materialx"
+          $pinnedMx = Join-Path $env:RUNNER_TEMP 'bl36-materialx'
+          if (!(Test-Path "$pinnedMx/bin/MaterialXCore.dll" -PathType Leaf) -or !(Test-Path "$pinnedMx/python/Release/MaterialX/__init__.py" -PathType Leaf)) { throw 'Native MaterialX checkpoint is incomplete' }
+          Copy-Item -LiteralPath $pinnedMx -Destination $mxRoot -Recurse
           @'
           from pathlib import Path
 
@@ -419,17 +420,6 @@ jobs:
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File check-openxr.ps1
           if errorlevel 1 exit /b 1
-          cmake -S MaterialX-1.38.6 -B materialx-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$mxRoot" -DMATERIALX_BUILD_PYTHON=ON -DMATERIALX_BUILD_RENDER=ON -DMATERIALX_INSTALL_PYTHON=OFF -DMATERIALX_BUILD_SHARED_LIBS=ON -DMATERIALX_BUILD_TESTS=OFF -DMATERIALX_PYTHON_LTO=OFF -DMATERIALX_PYTHON_VERSION=3.10 -DMATERIALX_PYTHON_EXECUTABLE="$py" -DPYTHON_EXECUTABLE="$py" -DPYTHON_LIBRARY="$pyMx/libs/python310.lib" -DPYTHON_INCLUDE_DIR="$pyMx/include" -DMATERIALX_PYTHON_PYBIND11_DIR="$work/MaterialX-1.38.6/source/PyMaterialX/pinned-pybind11"
-          if errorlevel 1 exit /b 1
-          cmake --build materialx-build --target install --parallel 3
-          if errorlevel 1 exit /b 1
-          mkdir "$mxRoot/python/Release"
-          if errorlevel 1 exit /b 1
-          move "$mxRoot/python/MaterialX" "$mxRoot/python/Release/MaterialX"
-          if errorlevel 1 exit /b 1
-          if not exist "$mxRoot/bin/MaterialXCore.dll" exit /b 1
-          if not exist "$mxRoot/python/Release/MaterialX/__init__.py" exit /b 1
-          del /q "$mxRoot/python/Release/MaterialX/*.lib"
           cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=ON "-DCMAKE_C_FLAGS=/wd5287" -DCYCLES_OSL="$sdk/osl" -DLLVM_ROOT_DIR="$sdk/llvm" -DBLENDER_ARM64_OIDN22=ON -DWITH_WINDOWS_PDB=OFF -DWITH_VULKAN_BACKEND=OFF -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
           if errorlevel 1 exit /b 1
           ninja -C build -t inputs blender > linked-inputs.txt
@@ -443,7 +433,7 @@ jobs:
           "@ | Set-Content configure.cmd -Encoding ascii
           @'
           $ErrorActionPreference = 'Stop'
-          $targets = @('blender-launcher','locales')
+          $targets = @('blender-launcher','locales','cycles_osl_shaders')
           foreach ($target in 'BlendThumb','extern_draco') {
             if (Select-String -LiteralPath ninja-targets.txt -Pattern "^${target}: " -Quiet) { $targets += $target }
           }
