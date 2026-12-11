@@ -62,7 +62,17 @@ foreach ($name in $fileByName.Keys) {
 Install-Directory "$usd/lib/python/pxr" (Join-Path $site 'pxr')
 Install-Directory "$usd/lib/usd" (Join-Path $shared 'usd')
 if (Test-Path -LiteralPath "$usd/plugin/usd" -PathType Container) {
-    Get-ChildItem -LiteralPath "$usd/plugin/usd" -Force | Copy-Item -Destination (Join-Path $shared 'usd') -Recurse -Force
+    $pluginRoot = Join-Path $shared 'plugin'
+    New-Item -ItemType Directory -Force -Path $pluginRoot | Out-Null
+    Install-Directory "$usd/plugin/usd" (Join-Path $pluginRoot 'usd')
+    $libraryIndex = Join-Path $shared 'usd/plugInfo.json'
+    $pluginIndex = Join-Path $pluginRoot 'usd/plugInfo.json'
+    if (!(Test-Path -LiteralPath $pluginIndex -PathType Leaf)) { throw "USD plugin index missing: $pluginIndex" }
+    $index = Get-Content -LiteralPath $libraryIndex -Raw | ConvertFrom-Json -AsHashtable
+    if (!$index.Contains('Includes')) { throw "USD library index has no Includes: $libraryIndex" }
+    $entry = '../plugin/usd/plugInfo.json'
+    $index['Includes'] = @(@($index['Includes']) + $entry | Sort-Object -Unique)
+    $index | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath $libraryIndex -Encoding utf8
 }
 $materialXSite = Join-Path $site 'MaterialX'
 Install-Directory "$mx/python/MaterialX" $materialXSite
