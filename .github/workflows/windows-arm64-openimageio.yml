@@ -1,0 +1,194 @@
+name: Build Blender 3.6 OpenImageIO on native Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-openimageio.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  oiio:
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve verified python artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cpython-3.10.13-windows-arm64-release
+          run-id: 48771984919
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/python
+      - name: Retrieve verified image artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-image-deps-windows-arm64-release
+          run-id: 48775316101
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/image
+      - name: Retrieve verified tbb artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-tbb-windows-arm64-release
+          run-id: 48776399402
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/tbb
+      - name: Retrieve verified compression artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-blosc-pthreads-windows-arm64-release
+          run-id: 48778013155
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/compression
+      - name: Retrieve verified numpy artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-numpy-windows-arm64-release
+          run-id: 48778714693
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/numpy
+      - name: Retrieve verified boost artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-boost-windows-arm64-release
+          run-id: 48779305327
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/boost
+      - name: Retrieve verified foundation artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-foundation-windows-arm64-release
+          run-id: 48781142475
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/foundation
+      - name: Retrieve verified geometry artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-geometry-media-windows-arm64-release
+          run-id: 48782834373
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/geometry
+      - name: Retrieve verified fftw3 artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-fftw-windows-arm64-release
+          run-id: 48783493055
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/fftw3
+      - name: Retrieve verified openvdb artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openvdb-windows-arm64-release
+          run-id: 48780689952
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openvdb
+      - name: Retrieve verified text, image and GL support libraries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-text-math-windows-arm64-release
+          run-id: 48783664551
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/text_math
+      - name: Retrieve verified original version OpenPGL
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openpgl-windows-arm64-release
+          run-id: 48785130135
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openpgl
+      - name: Build exact OpenImageIO 2.4, with Python and Blender's original codec set
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Wrong runner: $env:RUNNER_ARCH" }
+          $work = (Join-Path $env:RUNNER_TEMP 'blender36-oiio').Replace('\','/')
+          $inputs = (Join-Path $env:RUNNER_TEMP 'blender36-inputs').Replace('\','/')
+          $sdk = "$work/sdk"
+          $out = "$work/oiio-out"
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          function Fetch([string]$uri,[string]$file,[string]$sha) {
+            Run curl.exe @('-fLSs','--retry','2','-o',$file,$uri)
+            if ($sha -and (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) { throw "Hash mismatch: $file" }
+          }
+          $scripts = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/a15e577e16e159786b51dbfe530cdc39af8fa924/tools'
+          Fetch "$scripts/assemble_verified_sdk.py" 'assemble_verified_sdk.py' ''
+          Fetch "$scripts/verify_arm64.py" 'verify_arm64.py' ''
+          $py = "$inputs/python/python.exe"
+          Run $py @('assemble_verified_sdk.py',$inputs,$sdk)
+          $numpy = @(Get-ChildItem "$inputs/numpy" -Filter 'numpy-*-win_arm64.whl' -File)
+          if ($numpy.Count -ne 1) { throw 'Expected one verified NumPy wheel' }
+          Run $py @('-m','pip','install','--target',"$inputs/python/Lib/site-packages",'--no-deps',$numpy[0].FullName)
+          Fetch 'https://codeload.github.com/OpenImageIO/oiio/tar.gz/refs/tags/v2.4.15.0' 'oiio.tar.gz' '67f28a1599eb942a075f23cc35c938f7de0b901a40583da6798cf9a418c56e07'
+          Fetch 'https://codeload.github.com/fmtlib/fmt/tar.gz/refs/tags/9.1.0' 'fmt.tar.gz' '5dea48d1fcddc3ec571ce2058e13910a0d4a6bab4cc09a809d8b1dd1c88ae6f2'
+          Fetch 'https://codeload.github.com/Tessil/robin-map/tar.gz/refs/tags/v0.6.2' 'robin.tar.gz' 'c08ec4b1bf1c85eb0d6432244a6a89862229da1cb834f3f90fba8dc35d8c8ef1'
+          Fetch 'https://codeload.github.com/pybind/pybind11/tar.gz/refs/tags/v2.10.1' 'pybind11.tar.gz' '111014b516b625083bef701df7880f78c2243835abdb263065b6b59b960b6bad'
+          foreach ($tar in 'oiio','fmt','robin','pybind11') { Run tar.exe @('-xf',"$tar.tar.gz") }
+          $patchBase = 'https://raw.githubusercontent.com/blender/blender/v3.6.23/build_files/build_environment/patches'
+          $patches = [ordered]@{
+            'openimageio.diff' = 'd173759b5aa7b5d4a8ed4751241140d60fc59584deb550569663f367a4535869'
+            'oiio_deadlock.diff' = 'f75308494b6aae6050465655eec51d2e06f33e8db0b9e23b2d4c79611c80ca51'
+            'oiio_3984.diff' = 'd3d6e70c48fc68c16ed6c7e7adc863ab8d32dbf71df0c2166bf4d38be129031d'
+            'oiio_3996.diff' = '9e9121a02a9b6ca8d9428a694fc313536e9267ce70f638dcc412c4023cfa76f0'
+            'oiio_webp.diff' = '83ce4bf5a6191944ca5d904f06e28050569e92ff31effaa6e739e919b286a3ec'
+          }
+          foreach ($patch in $patches.Keys) { Fetch "$patchBase/$patch" $patch $patches[$patch] }
+          Push-Location OpenImageIO-2.4.15.0
+          foreach ($patch in $patches.Keys) {
+            Run git @('apply','--check',"../$patch")
+            Run git @('apply',"../$patch")
+          }
+          Pop-Location
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Missing ARM64 MSVC' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cmake -S fmt-9.1.0 -B fmt-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$sdk/fmt" -DBUILD_SHARED_LIBS=OFF -DFMT_TEST=OFF -DFMT_DOC=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build fmt-build --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cmake -S pybind11-2.10.1 -B pybind-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$sdk/pybind11" -DPYBIND11_TEST=OFF -DPYBIND11_NOPYTHON=ON
+          if errorlevel 1 exit /b 1
+          cmake --build pybind-build --target install
+          if errorlevel 1 exit /b 1
+          cmake -S OpenImageIO-2.4.15.0 -B oiio-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_POLICY_DEFAULT_CMP0167=OLD -DCMAKE_INSTALL_PREFIX="$out" "-DCMAKE_CXX_FLAGS=/bigobj /DBOOST_ALL_NO_LIB" -DBUILD_SHARED_LIBS=ON -DLINKSTATIC=ON -DOIIO_BUILD_TOOLS=ON -DOIIO_BUILD_TESTS=OFF -DBUILD_TESTING=OFF -DSTOP_ON_WARNING=OFF -DUSE_SIMD=0 -DUSE_LIBSQUISH=OFF -DUSE_OPENVDB=OFF -DUSE_BZIP2=OFF -DUSE_FREETYPE=OFF -DUSE_DCMTK=OFF -DUSE_LIBHEIF=OFF -DUSE_GIF=OFF -DUSE_OPENCV=OFF -DUSE_PTEX=OFF -DUSE_LIBRAW=OFF -DUSE_FFMPEG=OFF -DUSE_OPENGL=OFF -DUSE_OPENCOLORIO=OFF -DUSE_PYTHON=ON -DUSE_TBB=ON -DUSE_OPENJPEG=ON -DUSE_WEBP=ON -DUSE_EXTERNAL_PUGIXML=ON -DBUILD_MISSING_ROBINMAP=OFF -DBUILD_MISSING_FMT=OFF -DUSE_QT=OFF -DUSE_QT5=OFF "-DREQUIRED_DEPS=WebP;JPEGTurbo;TIFF;OpenEXR;PNG;OpenJPEG;fmt;Robinmap;ZLIB;pugixml;Python" -DOpenEXR_DIR="$sdk/openexr/lib/cmake/OpenEXR" -DImath_DIR="$sdk/imath/lib/cmake/Imath" -DBOOST_ROOT="$sdk/boost" -DBOOST_LIBRARYDIR="$sdk/boost/lib" -DBoost_ARCHITECTURE=-a64 -DBoost_COMPILER=-vc143 -DBoost_USE_STATIC_LIBS=OFF -DBoost_NO_BOOST_CMAKE=ON -DBoost_NO_SYSTEM_PATHS=ON -DTBB_ROOT="$sdk/tbb" -DTBB_DIR="$sdk/tbb/lib/cmake/tbb" -DZLIB_LIBRARY="$sdk/zlib/lib/zlibstatic.lib" -DZLIB_INCLUDE_DIR="$sdk/zlib/include" -DPNG_LIBRARY="$sdk/png/lib/libpng.lib" -DPNG_PNG_INCLUDE_DIR="$sdk/png/include" -DTIFF_LIBRARY="$sdk/tiff/lib/libtiff.lib" -DTIFF_INCLUDE_DIR="$sdk/tiff/include" -DJPEG_LIBRARY="$sdk/jpeg/lib/libjpeg.lib" -DJPEG_INCLUDE_DIR="$sdk/jpeg/include" -DOpenJPEG_ROOT="$sdk/openjpeg" -DOpenJPEG_DIR="$sdk/openjpeg/lib/openjpeg-2.5" -DOPENJPEG_INCLUDE_DIR="$sdk/openjpeg/include/openjpeg-2.5" -DOPENJPEG_LIBRARIES="$sdk/openjpeg/lib/openjp2.lib" -DWebP_ROOT="$sdk/webp" -DPUGIXML_LIBRARY="$sdk/pugixml/lib/pugixml.lib" -DPUGIXML_INCLUDE_DIR="$sdk/pugixml/include" -Dpugixml_DIR="$sdk/pugixml/lib/cmake/pugixml" -Dfmt_DIR="$sdk/fmt/lib/cmake/fmt" -DRobinmap_ROOT="$work/robin-map-0.6.2" -DRobinmap_INCLUDE_DIR="$work/robin-map-0.6.2/include" -Dpybind11_DIR="$sdk/pybind11/share/cmake/pybind11" -DPython_EXECUTABLE="$py" -DPython_ROOT_DIR="$inputs/python"
+          if errorlevel 1 exit /b 1
+          cmake --build oiio-build --target install --parallel 3
+          "@ | Set-Content build.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build.cmd')
+          $env:PATH = "$out/bin;$sdk/openexr/bin;$sdk/imath/bin;$sdk/tbb/bin;$sdk/boost/lib;$inputs/python;$env:PATH"
+          Run "$out/bin/oiiotool.exe" @('--pattern','constant:color=1,0,0','8x8','3','-o','native.png')
+          Run "$out/bin/oiiotool.exe" @('--info','native.png')
+          $modules = @(Get-ChildItem $out -Recurse -File -Filter 'OpenImageIO*.pyd')
+          if (!$modules.Count) { throw 'OpenImageIO ARM64 Python bindings missing' }
+          $env:PYTHONPATH = $modules[0].Directory.FullName
+          Run $py @('-c',"import os; h=[os.add_dll_directory(p) for p in [r'$out/bin',r'$sdk/openexr/bin',r'$sdk/imath/bin',r'$sdk/tbb/bin',r'$sdk/boost/lib']]; import OpenImageIO as o; i=o.ImageInput.open('native.png'); assert i.spec().width == 8; i.close()")
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          $files = @(Get-ChildItem $out -Recurse -File | Where-Object { $_.Extension -in '.lib','.dll','.exe','.pyd' })
+          if ($files.Count -lt 4) { throw 'Incomplete OIIO outputs' }
+          foreach ($file in $files) {
+            $h = & $dumpbin /headers $file.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Cannot parse: $($file.FullName)" }
+            $machine = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if (!$machine.Count -or ($machine | Where-Object { $_ -ne 'AA64' })) { throw "Not ARM64: $($file.Name) ($machine)" }
+          }
+          Write-Output "OpenImageIO PNG and CPython probes passed; $($files.Count) output binaries are ARM64."
+      - name: Upload native OpenImageIO
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-openimageio-windows-arm64-release
+          path: ${{ runner.temp }}/blender36-oiio/oiio-out
+          if-no-files-found: error
+          retention-days: 7
