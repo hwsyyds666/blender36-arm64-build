@@ -146,6 +146,7 @@ jobs:
           }
           $base='https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/209d30a5b55670d3a49446e8b751f3f46bc364f0/tools'
           Fetch "$base/assemble_verified_sdk.py" 'assemble_verified_sdk.py' ''
+          Fetch "$base/verify_arm64.py" 'verify_arm64.py' ''
           $py=(Join-Path $inputs 'python/python.exe').Replace('\','/')
           Run $py @('assemble_verified_sdk.py',$inputs,$sdk,'--render-deps')
           Copy-Item -LiteralPath "$env:RUNNER_TEMP/bl36-sdk-candidates/opensubdiv" -Destination $sdk -Recurse
