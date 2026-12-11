@@ -1,0 +1,460 @@
+name: Relink Blender 3.6.23 with the corrected ARM64 OSL JIT
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/relink-blender-arm64-osl.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  configure:
+    runs-on: windows-11-arm
+    timeout-minutes: 340
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve verified python artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cpython-3.10.13-windows-arm64-release
+          run-id: 48771984919
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/python
+      - name: Retrieve verified image artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-image-deps-windows-arm64-release
+          run-id: 48775316101
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/image
+      - name: Retrieve verified tbb artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-tbb-windows-arm64-release
+          run-id: 48776399402
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/tbb
+      - name: Retrieve verified compression artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-blosc-pthreads-windows-arm64-release
+          run-id: 48778013155
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/compression
+      - name: Retrieve verified numpy artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-numpy-windows-arm64-release
+          run-id: 48778714693
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/numpy
+      - name: Retrieve verified boost artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-boost-windows-arm64-release
+          run-id: 48779305327
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/boost
+      - name: Retrieve verified foundation artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-foundation-windows-arm64-release
+          run-id: 48781142475
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/foundation
+      - name: Retrieve verified geometry artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-geometry-media-windows-arm64-release
+          run-id: 48782834373
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/geometry
+      - name: Retrieve verified fftw3 artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-fftw-windows-arm64-release
+          run-id: 48783493055
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/fftw3
+      - name: Retrieve verified openvdb artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openvdb-windows-arm64-release
+          run-id: 48780689952
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openvdb
+      - name: Retrieve verified text, image and GL support libraries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-text-math-windows-arm64-release
+          run-id: 48783664551
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/text_math
+      - name: Retrieve verified openpgl artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openpgl-windows-arm64-release
+          run-id: 48785130135
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openpgl
+      - name: Retrieve verified openimageio artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openimageio-windows-arm64-release
+          run-id: 48787619602
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openimageio
+      - name: Retrieve verified opencolorio artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-opencolorio-windows-arm64-release
+          run-id: 48789705333
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/opencolorio
+      - name: Retrieve verified openimagedenoise artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-oidn221-compatibility-candidate
+          run-id: 48789625263
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openimagedenoise
+      - name: Retrieve architecture-verified dependency candidates (version and link still under test)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-remaining-sdk-candidate-inventory
+          run-id: 48803768481
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-sdk-candidates
+      - name: Retrieve verified llvm SDK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-llvm12-windows-arm64-release
+          run-id: 48785229882
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/llvm
+      - name: Retrieve verified clang SDK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-clang12-windows-arm64-release
+          run-id: 48791043544
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/clang
+      - name: Retrieve verified osl SDK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-osl-windows-arm64-release
+          run-id: 48892533897
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/osl
+      - name: Retrieve verified official Blender 3.6.23 addons
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-official-release-addons
+          run-id: 48809528522
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-official-addons
+      - name: Compile Blender application objects on native Windows ARM64
+        id: native-compile
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Wrong runner: $env:RUNNER_ARCH" }
+          $work = (Join-Path $env:RUNNER_TEMP 'blender36-app').Replace('\','/')
+          $inputs = Join-Path $env:RUNNER_TEMP 'blender36-inputs'
+          $sdk = (Join-Path $work 'sdk').Replace('\','/')
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          function Fetch([string]$uri,[string]$file,[string]$sha) {
+            Run curl.exe @('-fLSs','--retry','2','-o',$file,$uri)
+            if ($sha -and (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) { throw "Hash mismatch: $file" }
+          }
+          Fetch 'https://codeload.github.com/blender/blender/tar.gz/refs/tags/v3.6.23' 'blender.tar.gz' '41259492d8cbb6aa8e376b692b6820005be1f019df3315e98775a4d3fea65a72'
+          Fetch 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/3a3d34d706630b1e598d695a13e13fc1037289d7/patches/blender36-arm64-application.patch' 'arm64-app.patch' '1686883ac49d869511400d5b1afb0a4cb3186673e8963cd8d5973f3e672ffa1a'
+          $scripts = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/209d30a5b55670d3a49446e8b751f3f46bc364f0/tools'
+          Fetch "$scripts/assemble_verified_sdk.py" 'assemble_verified_sdk.py' ''
+          Fetch "$scripts/verify_arm64.py" 'verify_arm64.py' ''
+          Run tar.exe @('-xf','blender.tar.gz')
+          Push-Location blender-3.6.23
+          Run git @('apply','--check','../arm64-app.patch')
+          Run git @('apply','../arm64-app.patch')
+          Pop-Location
+          Fetch 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/065b3017a0732d1f213f11c6fe2fdab136325143/tools/fetch_release_assets.ps1' 'fetch_release_assets.ps1' ''
+          & ./fetch_release_assets.ps1 -BlenderSource blender-3.6.23
+          $addons = Join-Path $env:RUNNER_TEMP 'bl36-official-addons/addons'
+          if (!(Test-Path "$addons/io_scene_fbx/__init__.py" -PathType Leaf)) { throw 'Missing official addon package' }
+          Copy-Item -LiteralPath $addons -Destination blender-3.6.23/scripts -Recurse
+          $py = Join-Path $inputs 'python/python.exe'
+          Run $py @('assemble_verified_sdk.py',$inputs,$sdk,'--render-deps','--osl-deps')
+          if (!(Test-Path (Join-Path $sdk 'sdk-pe-manifest.json') -PathType Leaf)) { throw 'No SDK manifest emitted' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          Run curl.exe @('-fLSs','--retry','3','-o','openxr.tar.gz','https://codeload.github.com/KhronosGroup/OpenXR-SDK/tar.gz/refs/tags/release-1.0.22')
+          if ((Get-FileHash -LiteralPath openxr.tar.gz -Algorithm MD5).Hash -ne 'a2623ebab3d0b340bc16311b14f02075') { throw 'OpenXR source differs from Blender 3.6.23 pin' }
+          Run tar.exe @('-xf','openxr.tar.gz')
+          Run curl.exe @('-fLSs','--retry','3','-o','materialx.tar.gz','https://codeload.github.com/AcademySoftwareFoundation/MaterialX/tar.gz/refs/tags/v1.38.6')
+          if ((Get-FileHash -LiteralPath materialx.tar.gz -Algorithm MD5).Hash -ne 'd49c9fdef34b5702fc60058d3e1864f2') { throw 'MaterialX source differs from Blender 3.6.23 pin' }
+          Run curl.exe @('-fLSs','--retry','3','-o','pybind11.tar.gz','https://codeload.github.com/pybind/pybind11/tar.gz/refs/tags/v2.10.1')
+          if ((Get-FileHash -LiteralPath pybind11.tar.gz -Algorithm MD5).Hash -ne 'ce07bfd5089245da7807b3faf6cbc878') { throw 'pybind11 source differs from Blender 3.6.23 pin' }
+          Run tar.exe @('-xf','materialx.tar.gz')
+          Run tar.exe @('-xf','pybind11.tar.gz')
+          Move-Item -LiteralPath pybind11-2.10.1 -Destination 'MaterialX-1.38.6/source/PyMaterialX/pinned-pybind11'
+          $pyMx = "$sdk/python/310"
+          if (!(Test-Path "$pyMx/libs/python310.lib" -PathType Leaf) -or !(Test-Path "$pyMx/include/Python.h" -PathType Leaf)) { throw 'Native Python 3.10 dev files required to build MaterialX' }
+          $mxRoot = "$sdk/materialx"
+          @'
+          from pathlib import Path
+
+          src = Path("blender-3.6.23/intern/cycles/util")
+
+          def replace(file, before, after):
+              path = src / file
+              body = path.read_text(encoding="utf-8")
+              if body.count(before) != 1:
+                  raise RuntimeError(f"Expected one original compatibility edit in {path}")
+              path.write_text(body.replace(before, after), encoding="utf-8")
+
+          replace("defines.h",
+                  "defined(_M_X64) || defined(__aarch64__)",
+                  "defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)")
+          replace("math.h",
+                  '#elif defined(__aarch64__) || defined(_M_ARM64)\n  /* Assume the rbit',
+                  '#elif (defined(__aarch64__) || defined(_M_ARM64)) && !defined(_MSC_VER)\n  /* Assume the rbit')
+          replace("simd.h",
+                  '#    define __get_fpcr(__fpcr) __asm__ __volatile__("mrs %0,fpcr" : "=r"(__fpcr))\n'
+                  '#    define __set_fpcr(__fpcr) __asm__ __volatile__("msr fpcr,%0" : : "ri"(__fpcr))',
+                  '#    if defined(_MSC_VER) && defined(_M_ARM64)\n'
+                  '#      define __get_fpcr(__fpcr) ((__fpcr) = _ReadStatusReg(0x5A20))\n'
+                  '#      define __set_fpcr(__fpcr) _WriteStatusReg(0x5A20, (__fpcr))\n'
+                  '#    else\n'
+                  '#      define __get_fpcr(__fpcr) __asm__ __volatile__("mrs %0,fpcr" : "=r"(__fpcr))\n'
+                  '#      define __set_fpcr(__fpcr) __asm__ __volatile__("msr fpcr,%0" : : "ri"(__fpcr))\n'
+                  '#    endif')
+          replace("profiling.cpp",
+                  '#include "util/profiling.h"',
+                  '#include <chrono>\n\n#include "util/profiling.h"')
+          replace("profiling.cpp", "uint64_t updates = 0;", "std::chrono::milliseconds::rep updates = 0;")
+          replace("profiling.cpp", "std::chrono::system_clock::now()", "std::chrono::steady_clock::now()")
+          system = src / "system.cpp"
+          body = system.read_text(encoding="utf-8")
+          brand_guard = "#elif defined(WIN32) || defined(__x86_64__) || defined(__i386__)"
+          if body.count(brand_guard) != 1:
+              raise RuntimeError("Expected one CPUID brand check")
+          system.write_text(body.replace(brand_guard, '#elif defined(_WIN32) && defined(_M_ARM64)\n  return "Windows ARM64";\n' + brand_guard), encoding="utf-8")
+
+          import re
+          editor = Path("blender-3.6.23/source/blender/editors")
+          single_literal = re.compile(r'\bRNA_warning\(\s*("(?:[^"\\]|\\.)*")\s*\)')
+          warnings_fixed = 0
+          for path in editor.rglob("*.cc"):
+              text = path.read_text(encoding="utf-8")
+              updated, count = single_literal.subn(r'RNA_warning("%s", \1)', text)
+              if count:
+                  path.write_text(updated, encoding="utf-8")
+                  warnings_fixed += count
+          if not warnings_fixed:
+              raise RuntimeError("Missing old zero-vararg RNA_warning call sites")
+          '@ | Set-Content patch-cycles-msvc.py -Encoding ascii
+          Run $py @('patch-cycles-msvc.py')
+          $renderRuntimeDirs = @("$sdk/openimageio/bin","$sdk/openexr/bin","$sdk/imath/bin","$sdk/tbb/bin","$sdk/boost/lib")
+          $env:PATH = ($renderRuntimeDirs -join ';') + ";$env:PATH"
+          $newDeps = Join-Path $env:RUNNER_TEMP 'bl36-sdk-candidates'
+          $extraDirs = @('alembic','ffmpeg','haru','openal','opencollada','opensubdiv','potrace','sdl','usd','xml2')
+          foreach ($name in $extraDirs) {
+            Copy-Item -LiteralPath (Join-Path $newDeps $name) -Destination $sdk -Recurse
+          }
+          Copy-Item -LiteralPath "$sdk/fftw3/lib/fftw3.lib" -Destination "$sdk/fftw3/lib/libfftw3-3.lib"
+          Copy-Item -LiteralPath "$sdk/fftw3/lib/fftw3f.lib" -Destination "$sdk/fftw3/lib/libfftw3f.lib"
+          Copy-Item -LiteralPath "$sdk/sndfile/lib/sndfile.lib" -Destination "$sdk/sndfile/lib/libsndfile-1.lib"
+          $sdkRuntime = @('fftw3','sndfile') + $extraDirs
+          $runtimeDirs = @($sdkRuntime | ForEach-Object { "$sdk/$_/bin"; "$sdk/$_/lib" })
+          $env:PATH = ($runtimeDirs -join ';') + ";$env:PATH"
+          $verFile = Join-Path $work 'sdk-package-versions.txt'
+          $verNames = 'version.h','version.hpp','SDL_version.h','pxr.h','config.h','hpdf_version.h','version_major.h'
+          $verPattern = '^\s*#\s*define\s+.*(?:VERSION|PXR_MAJOR|PXR_MINOR|PXR_PATCH).*(?<!\\)$'
+          foreach ($name in $extraDirs) {
+            "[$name]" | Add-Content $verFile
+            Get-ChildItem "$sdk/$name/include" -Recurse -File | Where-Object { $_.Name -in $verNames } | ForEach-Object {
+              "$(Resolve-Path $_.FullName -Relative)" | Add-Content $verFile
+              Select-String -LiteralPath $_.FullName -Pattern $verPattern | ForEach-Object Line | Add-Content $verFile
+            }
+          }
+          Get-Content $verFile
+          $headersCommit = '022bb29c2a1a59c5e63284c0292d07007bbd10e4'
+          Run git @('init','wintab-headers')
+          Push-Location wintab-headers
+          Run git @('remote','add','origin','https://projects.blender.org/blender/lib-windows_arm64.git')
+          Run git @('fetch','--depth','1','origin',$headersCommit)
+          Run git @('sparse-checkout','set','wintab/include')
+          $env:GIT_LFS_SKIP_SMUDGE = '1'
+          Run git @('checkout','--detach',$headersCommit)
+          Remove-Item Env:GIT_LFS_SKIP_SMUDGE
+          Run git @('lfs','pull','--include','wintab/include/**','origin')
+          foreach ($filename in 'wintab.h','pktdef.h') {
+            $candidate = "wintab/include/$filename"
+            if (!(Test-Path $candidate -PathType Leaf) -or (Get-Item $candidate).Length -lt 200) { throw "Missing native-compatible WinTab SDK header: $candidate" }
+          }
+          New-Item -ItemType Directory "$sdk/wintab/include" | Out-Null
+          Copy-Item 'wintab/include/*.h' "$sdk/wintab/include"
+          Pop-Location
+          $gmp = "$sdk/gmp"
+          Get-ChildItem $gmp -Recurse -File | Where-Object { $_.Extension -in '.lib','.dll' } | ForEach-Object FullName
+          $coreLib = "$gmp/lib/gmp.dll.lib"
+          $cppLibs = @(Get-ChildItem "$gmp/lib" -Filter '*gmpxx*.lib' -File | Where-Object { $_.Name -in 'gmpxx.dll.lib','gmpxx.lib','libgmpxx.lib' })
+          if (!(Test-Path $coreLib -PathType Leaf) -or $cppLibs.Count -ne 1) { throw 'Could not locate the two native GMP import libraries' }
+          $cppLib = $cppLibs[0].FullName
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          dumpbin /all "$coreLib" > gmp-core-import.txt
+          if errorlevel 1 exit /b 1
+          dumpbin /all "$cppLib" > gmp-cpp-import.txt
+          exit /b %ERRORLEVEL%
+          "@ | Set-Content gmp-import.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','gmp-import.cmd')
+          function ResolveGmpDll([string]$report) {
+            $names = @(Get-Content $report | Select-String 'DLL name\s*:\s*([a-zA-Z0-9_.+-]+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique)
+            if ($names.Count -ne 1) { throw "Unexpected DLL names in $($report): $names" }
+            $found = @(Get-ChildItem $gmp -Recurse -File -Filter $names[0])
+            if ($found.Count -ne 1) { throw "Cannot find unique runtime DLL named $($names[0])" }
+            return $found[0].FullName.Replace('\','/')
+          }
+          $coreDll = ResolveGmpDll 'gmp-core-import.txt'
+          $cppDll = ResolveGmpDll 'gmp-cpp-import.txt'
+          $platform = 'blender-3.6.23/build_files/cmake/platform/platform_win32.cmake'
+          $content = Get-Content -LiteralPath $platform -Raw
+          if (!$content.Contains('/libgmp-10.lib') -or !$content.Contains('/libgmpxx.lib')) { throw 'Expected GMP CMake paths absent' }
+          $fixed = $content.Replace('${LIBDIR}/gmp/lib/libgmp-10.lib',$coreLib).Replace('${LIBDIR}/gmp/lib/libgmpxx.lib',$cppLib.Replace('\','/'))
+          if ($fixed -eq $content -or $fixed.Contains('/libgmp-10.lib')) { throw 'GMP link edit did not apply' }
+          $fixed | Set-Content -LiteralPath $platform -Encoding utf8
+          $oslLinkSource = Get-Content -LiteralPath $platform -Raw
+          $oslLinkPatched = $oslLinkSource -replace '(?m)^    debug \$\{OSL_LIB_(?:EXEC|COMP|QUERY)_DEBUG\}\r?\n', ''
+          if ($oslLinkSource -eq $oslLinkPatched) { throw 'Expected OSL debug link inputs were not found' }
+          $oslLinkPatched | Set-Content -LiteralPath $platform -Encoding utf8
+          $boostPython = @(Get-ChildItem "$sdk/boost/lib" -Filter 'boost_python310-*.lib' -File | Where-Object { $_.Name -notmatch '-gd-' })
+          $boostLocale = @(Get-ChildItem "$sdk/boost/lib" -Filter 'boost_locale-*.lib' -File | Where-Object { $_.Name -notmatch '-gd-' })
+          $imathLib = "$sdk/imath/lib/Imath.lib"
+          if ($boostPython.Count -ne 1 -or $boostLocale.Count -ne 1 -or !(Test-Path -LiteralPath $imathLib -PathType Leaf)) { throw 'Native Boost.Python, Boost.Locale or Imath import library missing' }
+          $bp = $boostPython[0].FullName.Replace('\','/')
+          $bl = $boostLocale[0].FullName.Replace('\','/')
+          @"
+
+          # Native ARM64 SDK uses DLL import libraries, not old x64 static paths.
+          set(BOOST_PYTHON_LIBRARIES "$bp")
+          add_compile_definitions(IMATH_DLL BOOST_LOCALE_DYN_LINK=1)
+          list(APPEND PLATFORM_LINKLIBS "$imathLib" "$bp" "$bl")
+          "@ | Add-Content -LiteralPath $platform -Encoding utf8
+          $creator = 'blender-3.6.23/source/creator/CMakeLists.txt'
+          $content = Get-Content -LiteralPath $creator -Raw
+          if (!$content.Contains('/libgmp-10.dll') -or !$content.Contains('/libgmpxx.dll')) { throw 'Expected GMP install names absent' }
+          $content.Replace('${LIBDIR}/gmp/lib/libgmp-10.dll',$coreDll).Replace('${LIBDIR}/gmp/lib/libgmpxx.dll',$cppDll) | Set-Content -LiteralPath $creator -Encoding utf8
+          $content = Get-Content -LiteralPath $creator -Raw
+          $content.Replace('${LIBDIR}/fftw3/lib/libfftw3-3.dll','${LIBDIR}/fftw3/lib/fftw3.dll').Replace('${LIBDIR}/fftw3/lib/libfftw3f-3.dll','${LIBDIR}/fftw3/lib/fftw3f.dll') | Set-Content -LiteralPath $creator -Encoding utf8
+          # Include Boost's actual MSVC-qualified release DLL names in the side-by-side manifest.
+          $boostRuntime = @(
+            Get-ChildItem "$sdk/boost" -Recurse -File -Filter 'boost_*.dll' |
+              Where-Object { $_.Name -notmatch '-gd-' } | Sort-Object Name -Unique |
+              ForEach-Object { '  "' + $_.FullName.Replace('\','/') + '"' }
+          )
+          if (!$boostRuntime.Count) { throw 'Missing native release Boost runtime DLLs' }
+          @"
+
+          windows_install_shared_manifest(
+            FILES
+          $($boostRuntime -join "`n")
+            RELEASE
+          )
+          "@ | Add-Content -LiteralPath $creator -Encoding utf8
+          $env:PATH = "$(Split-Path $coreDll -Parent);$(Split-Path $cppDll -Parent);$env:PATH"
+          @'
+          $m = @(Get-Content openxr-headers.txt | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+          if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw 'OpenXR loader must contain only ARM64 objects' }
+          '@ | Set-Content check-openxr.ps1 -Encoding utf8
+          @'
+          $missing = @(Get-Content linked-inputs.txt | ForEach-Object { $_.Trim().Replace('$:', ':').Replace('$ ', ' ') } | Where-Object { $_ -match '^[a-z]:[/\\].*[/\\]sdk[/\\]' -and !(Test-Path -LiteralPath $_) } | Sort-Object -Unique)
+          $missing | Set-Content missing-sdk-inputs.txt
+          if ($missing.Count) { $missing | Write-Output; throw "Missing $($missing.Count) required SDK files" }
+          '@ | Set-Content check-inputs.ps1 -Encoding utf8
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          if /i not "%VSCMD_ARG_TGT_ARCH%"=="arm64" exit /b 1
+          cmake -S OpenXR-SDK-release-1.0.22 -B openxr-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$sdk/xr_openxr_sdk" -DBUILD_LOADER=ON -DDYNAMIC_LOADER=OFF -DBUILD_API_LAYERS=OFF -DBUILD_TESTS=OFF -DBUILD_CONFORMANCE_TESTS=OFF -DBUILD_WITH_SYSTEM_JSONCPP=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build openxr-build --target install --parallel 3
+          if errorlevel 1 exit /b 1
+          dumpbin /headers "$sdk/xr_openxr_sdk/lib/openxr_loader.lib" > openxr-headers.txt
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File check-openxr.ps1
+          if errorlevel 1 exit /b 1
+          cmake -S MaterialX-1.38.6 -B materialx-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$mxRoot" -DMATERIALX_BUILD_PYTHON=ON -DMATERIALX_BUILD_RENDER=ON -DMATERIALX_INSTALL_PYTHON=OFF -DMATERIALX_BUILD_SHARED_LIBS=ON -DMATERIALX_BUILD_TESTS=OFF -DMATERIALX_PYTHON_LTO=OFF -DMATERIALX_PYTHON_VERSION=3.10 -DMATERIALX_PYTHON_EXECUTABLE="$py" -DPYTHON_EXECUTABLE="$py" -DPYTHON_LIBRARY="$pyMx/libs/python310.lib" -DPYTHON_INCLUDE_DIR="$pyMx/include" -DMATERIALX_PYTHON_PYBIND11_DIR="$work/MaterialX-1.38.6/source/PyMaterialX/pinned-pybind11"
+          if errorlevel 1 exit /b 1
+          cmake --build materialx-build --target install --parallel 3
+          if errorlevel 1 exit /b 1
+          mkdir "$mxRoot/python/Release"
+          if errorlevel 1 exit /b 1
+          move "$mxRoot/python/MaterialX" "$mxRoot/python/Release/MaterialX"
+          if errorlevel 1 exit /b 1
+          if not exist "$mxRoot/bin/MaterialXCore.dll" exit /b 1
+          if not exist "$mxRoot/python/Release/MaterialX/__init__.py" exit /b 1
+          cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=ON "-DCMAKE_C_FLAGS=/wd5287" -DCYCLES_OSL="$sdk/osl" -DLLVM_ROOT_DIR="$sdk/llvm" -DBLENDER_ARM64_OIDN22=ON -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
+          if errorlevel 1 exit /b 1
+          ninja -C build -t inputs blender > linked-inputs.txt
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File check-inputs.ps1
+          if errorlevel 1 exit /b 1
+          cmake --build build --target blender --parallel 3 -- -k 14
+          exit /b %ERRORLEVEL%
+          "@ | Set-Content configure.cmd -Encoding ascii
+          & cmd.exe /d /c configure.cmd 2>&1 | Tee-Object -FilePath build.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "Native Blender compile diagnostic failed: $code" }
+          if (!(Test-Path build/bin/blender.exe -PathType Leaf)) { throw 'Expected diagnostic Blender executable missing after link' }
+          Write-Output 'Blender link diagnostic finished with OSL requested; installer and runtime tests are still required.'
+      - name: Verify the architecture of the freshly linked application
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $env:RUNNER_TEMP 'blender36-app/build/bin/blender.exe'
+          $stream = [IO.File]::OpenRead($file)
+          try {
+            $reader = [IO.BinaryReader]::new($stream)
+            if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS header' }
+            $stream.Position = 0x3c
+            $pe = $reader.ReadInt32()
+            if ($pe -lt 64 -or $pe + 6 -gt $stream.Length) { throw 'Invalid PE header offset' }
+            $stream.Position = $pe
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xaa64) { throw 'Expected a real ARM64 binary' }
+          } finally { $stream.Dispose() }
+          Get-FileHash -LiteralPath $file -Algorithm SHA256 | Format-List
+      - name: Preserve the relinked native Blender application for staged runtime validation
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-arm64-native-osl-relinked
+          path: ${{ runner.temp }}/blender36-app/build/bin/blender.exe
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve configure diagnostics if present
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-arm64-compile-logs-only
+          path: |
+            ${{ runner.temp }}/blender36-app/native-runtime.log
+            ${{ runner.temp }}/blender36-app/release-msi/msiexec-admin.log
+            ${{ runner.temp }}/blender36-app/sdk-package-versions.txt
+            ${{ runner.temp }}/blender36-app/missing-sdk-inputs.txt
+            ${{ runner.temp }}/blender36-app/linked-inputs.txt
+            ${{ runner.temp }}/blender36-app/build.log
+            ${{ runner.temp }}/blender36-app/build/CMakeCache.txt
+            ${{ runner.temp }}/blender36-app/build/CMakeFiles/CMakeConfigureLog.yaml
+            ${{ runner.temp }}/blender36-app/sdk/sdk-pe-manifest.json
+          if-no-files-found: warn
+          retention-days: 7
