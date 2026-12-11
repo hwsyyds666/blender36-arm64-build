@@ -1,0 +1,117 @@
+name: Build Blender 3.6 pthreads and Blosc on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-blosc.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  blosc:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve verified ARM64 zlib
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-image-deps-windows-arm64-release
+          run-id: 48775316101
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-image-prereqs
+      - name: Build and verify pthreads4w 3.0.0 and Blosc 1.21.1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unsupported runner: $env:RUNNER_ARCH" }
+          $work = Join-Path $env:RUNNER_TEMP 'blender36-blosc-work'
+          $out = Join-Path $env:RUNNER_TEMP 'blender36-blosc-arm64'
+          $zlib = Join-Path $env:RUNNER_TEMP 'blender36-image-prereqs/zlib'
+          New-Item -ItemType Directory -Force $work,$out,"$out/pthreads/lib","$out/pthreads/include" | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          function Fetch([string]$url,[string]$file,[string]$sha) {
+            Run curl.exe @('-fLSs','--retry','2','-o',$file,$url)
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) { throw "Checksum mismatch: $file" }
+          }
+          Fetch 'https://downloads.sourceforge.net/project/pthreads4w/pthreads4w-code-v3.0.0.zip' 'pthreads.zip' 'b81136effb7185c77601fe2e0e6ac19bd996912e4814cebdd3010b0fac9e259b'
+          Fetch 'https://codeload.github.com/Blosc/c-blosc/tar.gz/refs/tags/v1.21.1' 'blosc.tar.gz' 'f387149eab24efa01c308e4cba0f59f64ccae57292ec9c794002232f7903b55b'
+          Fetch 'https://raw.githubusercontent.com/blender/blender/7e3b83b1468cff4d51c541d1bca477b4763b499b/build_files/build_environment/patches/pthreads.diff' 'pthreads.diff' 'c6b6ad541eaa38d706a6a70ac10e5542c3d03904b77c05c53060b5cab6dc0852'
+          Expand-Archive pthreads.zip .
+          Run tar.exe @('-xf','blosc.tar.gz')
+          $pthreadSrc = 'pthreads4w-code-07053a521b0a9deb6db2a649cde1f828f2eb1f4f'
+          Push-Location $pthreadSrc
+          Run git @('apply','--check','../pthreads.diff')
+          Run git @('apply','../pthreads.diff')
+          Pop-Location
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          @'
+          #include <blosc.h>
+          #include <string.h>
+          #if !defined(_M_ARM64) || defined(_M_ARM64EC)
+          #error Native ARM64 required
+          #endif
+          int main(void) {
+            unsigned char data[4096] = {0}, compressed[4096 + BLOSC_MAX_OVERHEAD], output[4096];
+            blosc_init();
+            if (blosc_set_compressor("zlib") < 0) return 1;
+            int n = blosc_compress(5, BLOSC_SHUFFLE, 1, sizeof(data), data, compressed, sizeof(compressed));
+            if (n <= 0) return 2;
+            int decoded = blosc_decompress(compressed, output, sizeof(output));
+            blosc_destroy();
+            return decoded == sizeof(data) && memcmp(data, output, sizeof(data)) == 0 ? 0 : 3;
+          }
+          '@ | Set-Content probe.c -Encoding ascii
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cd "$pthreadSrc"
+          if errorlevel 1 exit /b 1
+          nmake /e VC-static CPPFLAGS="/I. /DHAVE_CONFIG_H /D_TIMESPEC_DEFINED"
+          if errorlevel 1 exit /b 1
+          cd ..
+          if errorlevel 1 exit /b 1
+          copy /y "$pthreadSrc\libpthreadVC3.lib" "$out\pthreads\lib\pthreadVC3.lib"
+          if errorlevel 1 exit /b 1
+          cmake -S c-blosc-1.21.1 -B build-blosc -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SYSTEM_PROCESSOR=ARM64 -DCMAKE_INSTALL_PREFIX="$out/blosc" -DZLIB_INCLUDE_DIR="$zlib/include" -DZLIB_LIBRARY="$zlib/lib/zlibstatic.lib" -DPREFER_EXTERNAL_ZLIB=ON -DBUILD_STATIC=ON -DBUILD_SHARED=ON -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF -DDEACTIVATE_SNAPPY=ON -DDEACTIVATE_SSE2=ON -DDEACTIVATE_AVX2=ON -DThreads_FOUND=1 -DPTHREAD_LIBS="$out/pthreads/lib/pthreadVC3.lib" -DPTHREAD_INCLUDE_DIR="$pthreadSrc"
+          if errorlevel 1 exit /b 1
+          cmake --build build-blosc --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cl /nologo /O2 /MD /I "$out/blosc/include" probe.c /link "$out/blosc/lib/libblosc.lib" "$zlib/lib/zlibstatic.lib" "$out/pthreads/lib/pthreadVC3.lib"
+          "@ | Set-Content build-native.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build-native.cmd')
+          Run (Join-Path $work 'probe.exe') @()
+          Write-Output 'Blosc zlib compression and decompression round-trip passed.'
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          $files = @(Get-ChildItem $out -Recurse -File | Where-Object { $_.Extension -in '.dll','.lib' })
+          if ($files.Count -ne 4) { throw "Expected three Blosc files and one pthreads archive; got $($files.Count)" }
+          foreach ($file in $files) {
+            $h = & $dumpbin /headers $file.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Cannot parse $($file.Name)" }
+            $m = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw "Not ARM64: $($file.Name) ($m)" }
+          }
+          Write-Output 'Verified four ARM64 compression/threading library files.'
+          foreach ($h in 'pthread.h','sched.h','semaphore.h','_ptw32.h') {
+            Copy-Item "$pthreadSrc/$h" "$out/pthreads/include"
+          }
+          Copy-Item "$pthreadSrc/LICENSE" "$out/pthreads/LICENSE.txt"
+          Copy-Item 'c-blosc-1.21.1/LICENSES' "$out/blosc/LICENSES" -Recurse
+      - name: Upload verified compression and threading libraries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-blosc-pthreads-windows-arm64-release
+          path: ${{ runner.temp }}/blender36-blosc-arm64
+          if-no-files-found: error
+          retention-days: 7
