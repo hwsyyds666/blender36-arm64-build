@@ -137,6 +137,20 @@ jobs:
           $clangLibs = @(Get-ChildItem "$d/clang/lib" -Filter 'clang*.lib' -File)
           if ($clangLibs.Count -lt 10) { throw 'Incomplete Clang frontend libraries' }
           $clangLibs | Copy-Item -Destination "$d/llvm/lib/" -Force
+          $oiioConfigs = @(Get-ChildItem "$d/oiio/lib/cmake/OpenImageIO" -Filter '*.cmake' -File)
+          if (!$oiioConfigs.Count) { throw 'Missing exported OpenImageIO CMake configuration' }
+          foreach ($cfg in $oiioConfigs) {
+            $old = Get-Content -LiteralPath $cfg.FullName -Raw
+            $new = $old
+            foreach ($name in 'openexr','imath','zlib') {
+              $new = $new -replace "(?i)[A-Z]:[/\\]a[/\\]_temp[/\\]blender36-oiio[/\\]sdk[/\\]$name(?=[/\\])", "$d/image/$name"
+            }
+            if ($new -match '(?i)[A-Z]:[/\\]a[/\\]_temp[/\\]blender36-oiio[/\\]') {
+              ($new -split '\r?\n') | Where-Object { $_ -match 'blender36-oiio' } | Write-Output
+              throw "Unresolved build-machine paths in $($cfg.Name)"
+            }
+            if ($new -ne $old) { $new | Set-Content -LiteralPath $cfg.FullName -Encoding utf8 }
+          }
           $env:PATH = "$d/oiio/bin;$d/image/openexr/bin;$d/image/imath/bin;$d/tbb/bin;$d/boost/lib;$env:PATH"
           @"
           @echo off
