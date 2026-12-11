@@ -156,6 +156,9 @@ jobs:
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
           if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
           $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          Run curl.exe @('-fLSs','--retry','3','-o','openxr.tar.gz','https://codeload.github.com/KhronosGroup/OpenXR-SDK/tar.gz/refs/tags/release-1.0.22')
+          if ((Get-FileHash -LiteralPath openxr.tar.gz -Algorithm MD5).Hash -ne 'a2623ebab3d0b340bc16311b14f02075') { throw 'OpenXR source differs from Blender 3.6.23 pin' }
+          Run tar.exe @('-xf','openxr.tar.gz')
           $gmp = "$sdk/gmp"
           Get-ChildItem $gmp -Recurse -File | Where-Object { $_.Extension -in '.lib','.dll' } | ForEach-Object FullName
           $coreLib = "$gmp/lib/gmp.dll.lib"
@@ -192,14 +195,33 @@ jobs:
           if (!$content.Contains('/libgmp-10.dll') -or !$content.Contains('/libgmpxx.dll')) { throw 'Expected GMP install names absent' }
           $content.Replace('${LIBDIR}/gmp/lib/libgmp-10.dll',$coreDll).Replace('${LIBDIR}/gmp/lib/libgmpxx.dll',$cppDll) | Set-Content -LiteralPath $creator -Encoding utf8
           $env:PATH = "$(Split-Path $coreDll -Parent);$(Split-Path $cppDll -Parent);$env:PATH"
+          @'
+          $m = @(Get-Content openxr-headers.txt | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+          if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw 'OpenXR loader must contain only ARM64 objects' }
+          '@ | Set-Content check-openxr.ps1 -Encoding utf8
+          @'
+          $missing = @(Get-Content linked-inputs.txt | ForEach-Object { $_.Trim().Replace('$:', ':').Replace('$ ', ' ') } | Where-Object { $_ -match '^[a-z]:[/\\].*[/\\]sdk[/\\]' -and !(Test-Path -LiteralPath $_) } | Sort-Object -Unique)
+          $missing | Set-Content missing-sdk-inputs.txt
+          if ($missing.Count) { $missing | Write-Output; throw "Missing $($missing.Count) required SDK files" }
+          '@ | Set-Content check-inputs.ps1 -Encoding utf8
           @"
           @echo off
           call "$vcvars" arm64
           if errorlevel 1 exit /b 1
           if /i not "%VSCMD_ARG_TGT_ARCH%"=="arm64" exit /b 1
+          cmake -S OpenXR-SDK-release-1.0.22 -B openxr-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$sdk/xr_openxr_sdk" -DBUILD_LOADER=ON -DDYNAMIC_LOADER=OFF -DBUILD_API_LAYERS=OFF -DBUILD_TESTS=OFF -DBUILD_CONFORMANCE_TESTS=OFF -DBUILD_WITH_SYSTEM_JSONCPP=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build openxr-build --target install --parallel 3
+          if errorlevel 1 exit /b 1
+          dumpbin /headers "$sdk/xr_openxr_sdk/lib/openxr_loader.lib" > openxr-headers.txt
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File check-openxr.ps1
+          if errorlevel 1 exit /b 1
           cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=OFF -DBLENDER_ARM64_OIDN22=ON -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
           if errorlevel 1 exit /b 1
           ninja -C build -t inputs blender > linked-inputs.txt
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File check-inputs.ps1
           if errorlevel 1 exit /b 1
           cmake --build build --target blender --parallel 3 > build.log 2>&1
           exit /b %ERRORLEVEL%
@@ -216,6 +238,7 @@ jobs:
         with:
           name: blender36-arm64-compile-logs-only
           path: |
+            ${{ runner.temp }}/blender36-app/missing-sdk-inputs.txt
             ${{ runner.temp }}/blender36-app/linked-inputs.txt
             ${{ runner.temp }}/blender36-app/build.log
             ${{ runner.temp }}/blender36-app/build/CMakeCache.txt
