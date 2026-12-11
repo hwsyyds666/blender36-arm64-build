@@ -141,7 +141,7 @@ jobs:
           if (!$oiioConfigs.Count) { throw 'Missing exported OpenImageIO CMake configuration' }
           foreach ($cfg in $oiioConfigs) {
             $old = Get-Content -LiteralPath $cfg.FullName -Raw
-            $new = $old
+            $new = $old -replace '(?i)[A-Z]:[/\\]a[/\\]_temp[/\\]blender36-oiio[/\\]oiio-out(?=[/\\])', "$d/oiio"
             foreach ($name in 'openexr','imath','zlib') {
               $new = $new -replace "(?i)[A-Z]:[/\\]a[/\\]_temp[/\\]blender36-oiio[/\\]sdk[/\\]$name(?=[/\\])", "$d/image/$name"
             }
