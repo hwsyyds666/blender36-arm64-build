@@ -13,7 +13,7 @@ PACKAGES = {
     "image": ("zlib", "imath", "openexr"),
     "compression": ("blosc", "pthreads"),
     "foundation": ("png", "jpeg", "zstd", "brotli", "webp"),
-    "geometry": ("embree", "fftw3", "openjpeg", "pugixml", "sndfile"),
+    "geometry": ("embree", "openjpeg", "pugixml", "sndfile"),
 }
 
 
@@ -40,14 +40,14 @@ def stage(inputs, sdk):
     for family, packages in PACKAGES.items():
         for name in packages:
             require_dir(inputs / family / name)
-    for name in ("tbb", "boost", "openvdb", "python", "numpy"):
+    for name in ("tbb", "boost", "openvdb", "fftw3", "python", "numpy"):
         require_dir(inputs / name)
 
     sdk.mkdir(parents=True)
     for family, packages in PACKAGES.items():
         for name in packages:
             copy_tree(inputs / family / name, sdk / name)
-    for name in ("tbb", "boost", "openvdb"):
+    for name in ("tbb", "boost", "openvdb", "fftw3"):
         copy_tree(inputs / name, sdk / name)
     boost = sdk / "boost" / "include"
     (boost / "boost-1_80" / "boost").rename(boost / "boost")
