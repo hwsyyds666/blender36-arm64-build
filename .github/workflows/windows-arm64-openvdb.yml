@@ -1,0 +1,149 @@
+name: Build Blender 3.6 OpenVDB on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-openvdb.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  openvdb:
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve verified python dependencies
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cpython-3.10.13-windows-arm64-release
+          run-id: 48771984919
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/vdb-dependencies/python
+      - name: Retrieve verified image dependencies
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-image-deps-windows-arm64-release
+          run-id: 48775316101
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/vdb-dependencies/image
+      - name: Retrieve verified tbb dependencies
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-tbb-windows-arm64-release
+          run-id: 48776399402
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/vdb-dependencies/tbb
+      - name: Retrieve verified compression dependencies
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-blosc-pthreads-windows-arm64-release
+          run-id: 48778013155
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/vdb-dependencies/compression
+      - name: Retrieve verified numpy dependencies
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-numpy-windows-arm64-release
+          run-id: 48778714693
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/vdb-dependencies/numpy
+      - name: Retrieve verified boost dependencies
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-boost-windows-arm64-release
+          run-id: 48779305327
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/vdb-dependencies/boost
+      - name: Build and test OpenVDB 10 with NanoVDB and Python
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unsupported runner: $env:RUNNER_ARCH" }
+          $d = (Join-Path $env:RUNNER_TEMP 'vdb-dependencies').Replace('\','/')
+          $work = (Join-Path $env:RUNNER_TEMP 'vdb-build').Replace('\','/')
+          $out = (Join-Path $env:RUNNER_TEMP 'blender36-vdb-arm64').Replace('\','/')
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          function Fetch([string]$url,[string]$file,[string]$sha) {
+            Run curl.exe @('-fLSs','--retry','2','-o',$file,$url)
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) { throw "Checksum mismatch: $file" }
+          }
+          Fetch 'https://codeload.github.com/AcademySoftwareFoundation/openvdb/tar.gz/refs/tags/v10.0.0' 'vdb.tar.gz' '6d4f6b5ccd0f9d35a4886d9a51a98c97fa314f75bf9737c5121e91b706e2db70'
+          Fetch 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/cd67b90f76f1c926653bca556b539f9564a1f19a/patches/openvdb-10.0.0-blender36.patch' 'vdb.patch' '209a2e105d31f85b313d528fa6a78c4d8ccfda1b4682d7942d616ad88462b579'
+          Run tar.exe @('-xf','vdb.tar.gz')
+          Push-Location openvdb-10.0.0
+          Run git @('apply','--check','../vdb.patch')
+          Run git @('apply','../vdb.patch')
+          Pop-Location
+          $wheel = @(Get-ChildItem "$d/numpy" -Filter 'numpy-*-win_arm64.whl' -File)
+          if ($wheel.Count -ne 1) { throw 'Expected the single validated ARM64 NumPy wheel' }
+          $py = "$d/python/python.exe"
+          Run $py @('-m','pip','install','--no-deps',$wheel[0].FullName)
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cmake -S openvdb-10.0.0 -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$out" -DCMAKE_POLICY_DEFAULT_CMP0167=OLD -DCMAKE_CXX_FLAGS="/bigobj /DBOOST_ALL_NO_LIB" -DOPENVDB_BUILD_CORE=ON -DOPENVDB_CORE_SHARED=ON -DOPENVDB_CORE_STATIC=OFF -DOPENVDB_BUILD_BINARIES=OFF -DOPENVDB_BUILD_UNITTESTS=OFF -DOPENVDB_BUILD_PYTHON_MODULE=ON -DOPENVDB_PYTHON_WRAP_ALL_GRID_TYPES=ON -DOPENVDB_BUILD_NANOVDB=ON -DUSE_NANOVDB=ON -DNANOVDB_BUILD_TOOLS=OFF -DUSE_NUMPY=ON -DUSE_IMATH_HALF=ON -DImath_DIR="$d/image/imath/lib/cmake/Imath" -DZLIB_LIBRARY="$d/image/zlib/lib/zlibstatic.lib" -DZLIB_INCLUDE_DIR="$d/image/zlib/include" -DBLOSC_USE_STATIC_LIBS=ON -DBlosc_ROOT="$d/compression/blosc" -DBlosc_LIBRARY_RELEASE="$d/compression/blosc/lib/libblosc.lib" -DTBB_ROOT="$d/tbb" -DTbb_INCLUDE_DIR="$d/tbb/include" -DTbb_LEGACY_INCLUDE_DIR="$d/tbb/include" -DBOOST_ROOT="$d/boost" -DBOOST_INCLUDEDIR="$d/boost/include/boost-1_80" -DBOOST_LIBRARYDIR="$d/boost/lib" -DBoost_COMPILER=-vc143 -DBoost_ARCHITECTURE=-a64 -DBoost_USE_STATIC_LIBS=OFF -DBoost_NO_BOOST_CMAKE=ON -DBoost_NO_SYSTEM_PATHS=ON -DPython_EXECUTABLE="$py" -DPython_INCLUDE_DIR="$d/python/include" -DPython_LIBRARY="$d/python/libs/python310.lib" -DPYOPENVDB_INSTALL_DIRECTORY=python
+          if errorlevel 1 exit /b 1
+          cmake --build build --target install --parallel 2
+          "@ | Set-Content build-native.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build-native.cmd')
+          foreach ($f in 'bin/openvdb.dll','lib/openvdb.lib','python/pyopenvdb.pyd','include/nanovdb/NanoVDB.h') {
+            if (!(Test-Path "$out/$f" -PathType Leaf)) { throw "Required OpenVDB output missing: $f" }
+          }
+          @'
+          import os
+          import pathlib
+          import sys
+          import numpy as np
+
+          out, deps = map(pathlib.Path, sys.argv[1:3])
+          hints = [out / "bin", out / "python", deps / "tbb/bin", deps / "image/imath/bin",
+                   deps / "image/zlib/bin", deps / "image/openexr/bin", deps / "boost/lib",
+                   deps / "compression/blosc/bin", deps / "python"]
+          handles = [os.add_dll_directory(p) for p in hints if p.is_dir()]
+          sys.path.insert(0, str(out / "python"))
+          import pyopenvdb as vdb
+
+          assert hasattr(vdb, "DoubleGrid") and hasattr(vdb, "Int32Grid")
+          array = np.zeros((4, 4, 4), dtype=np.float32)
+          array[1, 2, 3] = np.float32(1.25)
+          grid = vdb.FloatGrid()
+          grid.name = "density"
+          grid.copyFromArray(array)
+          vdb.write("native-test.vdb", grids=[grid])
+          copy = np.zeros_like(array)
+          vdb.read("native-test.vdb", "density").copyToArray(copy)
+          np.testing.assert_array_equal(copy, array)
+          print("ARM64 OpenVDB and NumPy VDB file round-trip passed.")
+          '@ | Set-Content probe.py -Encoding ascii
+          Run $py @('probe.py',$out,$d)
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          $files = @(Get-ChildItem $out -Recurse -File | Where-Object { $_.Extension -in '.exe','.dll','.lib','.pyd' })
+          foreach ($f in $files) {
+            $headers = & $dumpbin /headers $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Cannot parse: $($f.FullName)" }
+            $machine = @($headers | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if (!$machine.Count -or ($machine | Where-Object { $_ -ne 'AA64' })) { throw "Not ARM64: $($f.Name) ($machine)" }
+          }
+          Write-Output "Verified $($files.Count) native OpenVDB library and Python files."
+          Copy-Item openvdb-10.0.0/LICENSE "$out/LICENSE-openvdb.txt"
+      - name: Upload verified OpenVDB libraries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-openvdb-windows-arm64-release
+          path: ${{ runner.temp }}/blender36-vdb-arm64
+          if-no-files-found: error
+          retention-days: 7
