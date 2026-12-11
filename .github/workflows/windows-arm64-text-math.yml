@@ -1,0 +1,131 @@
+name: Verify Blender 3.6 ARM64 text, TIFF and arithmetic libraries
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-text-math.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve verified zlib
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-image-deps-windows-arm64-release
+          run-id: 48775316101
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender-text-image
+      - name: Retrieve verified base image libraries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-foundation-windows-arm64-release
+          run-id: 48781142475
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender-text-base
+      - name: Verify same-version Blender project prebuilts on a native runner
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unsupported runner: $env:RUNNER_ARCH" }
+          $work = Join-Path $env:RUNNER_TEMP 'text-math-work'
+          $out = Join-Path $env:RUNNER_TEMP 'text-math-result'
+          $img = Join-Path $env:RUNNER_TEMP 'blender-text-image'
+          $base = Join-Path $env:RUNNER_TEMP 'blender-text-base'
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          $commit = '022bb29c2a1a59c5e63284c0292d07007bbd10e4'
+          $dirs = @('freetype','harfbuzz','fribidi','tiff','gmp','epoxy','sse2neon')
+          $include = ($dirs | ForEach-Object { "$_/**" }) -join ','
+          Run git @('init','source')
+          Push-Location source
+          Run git @('remote','add','origin','https://projects.blender.org/blender/lib-windows_arm64.git')
+          Run git @('fetch','--depth','1','origin',$commit)
+          Run git (@('sparse-checkout','set','--cone') + $dirs)
+          $env:GIT_LFS_SKIP_SMUDGE = '1'
+          Run git @('checkout','--detach',$commit)
+          Remove-Item Env:GIT_LFS_SKIP_SMUDGE
+          Run git @('lfs','pull','--include',$include,'origin')
+          $actual = & git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $commit) { throw "Unexpected Blender dependency commit: $actual" }
+          foreach ($dir in $dirs) {
+            Copy-Item -LiteralPath $dir -Destination $out -Recurse
+          }
+          Pop-Location
+          @'
+          #include <ft2build.h>
+          #include FT_FREETYPE_H
+          #include <hb.h>
+          #include <fribidi.h>
+          #include <tiffio.h>
+          #include <gmp.h>
+          #include <cstdio>
+          #include <cstring>
+          #if !defined(_M_ARM64) || defined(_M_ARM64EC)
+          #error Native ARM64 required
+          #endif
+          int main() {
+            FT_Library ft = nullptr;
+            if (FT_Init_FreeType(&ft)) return 1;
+            FT_Int a, b, c;
+            FT_Library_Version(ft, &a, &b, &c);
+            if (a != 2 || b != 13 || c != 0 || FT_Done_FreeType(ft)) return 2;
+            if (std::strcmp(hb_version_string(), "5.1.0") ||
+                fribidi_get_bidi_type(0x05d0) != FRIBIDI_TYPE_RTL ||
+                std::strcmp(FRIBIDI_VERSION, "1.0.12")) return 3;
+            if (!std::strstr(TIFFGetVersion(), "4.5.1")) return 4;
+            if (std::strcmp(gmp_version, "6.2.1")) return 5;
+            mpz_t num;
+            mpz_init_set_ui(num, 7);
+            mpz_pow_ui(num, num, 12);
+            char result[64];
+            mpz_get_str(result, 10, num);
+            const bool ok = std::strcmp(result, "13841287201") == 0;
+            mpz_clear(num);
+            if (!ok) return 6;
+            std::puts("FreeType, HarfBuzz, FriBidi, TIFF and GMP native calls passed.");
+            return 0;
+          }
+          '@ | Set-Content probe.cpp -Encoding ascii
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cl /nologo /O2 /EHsc /MD /DFRIBIDI_LIB_STATIC /I "$out/freetype/include/freetype2" /I "$out/harfbuzz/include/harfbuzz" /I "$out/fribidi/include/fribidi" /I "$out/tiff/include" /I "$out/gmp/include" probe.cpp /link "$out/freetype/lib/freetype2ST.lib" "$out/harfbuzz/lib/libharfbuzz.lib" "$out/fribidi/lib/libfribidi.lib" "$out/tiff/lib/libtiff.lib" "$out/gmp/lib/gmp.dll.lib" "$img/zlib/lib/zlibstatic.lib" "$base/png/lib/libpng.lib" "$base/brotli/lib/brotlidec-static.lib" "$base/brotli/lib/brotlicommon-static.lib" "$base/jpeg/lib/libjpeg.lib" "$base/zstd/lib/zstd_static.lib" "$base/webp/lib/libwebp.lib" "$base/webp/lib/libsharpyuv.lib"
+          "@ | Set-Content verify-native.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','verify-native.cmd')
+          $env:PATH = "$out\gmp\lib;$env:PATH"
+          Run (Join-Path $work 'probe.exe') @()
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          $files = @(Get-ChildItem $out -Recurse -File | Where-Object { $_.Extension -in '.lib','.dll','.exe','.pyd' })
+          if ($files.Count -lt 10) { throw "Missing text/math files: $($files.Count)" }
+          foreach ($file in $files) {
+            $h = & $dumpbin /headers $file.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Cannot read COFF header (check LFS): $($file.FullName)" }
+            $m = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw "Not native ARM64: $($file.Name) ($m)" }
+          }
+          Write-Output "Verified $($files.Count) ARM64 Blender text/math binaries and five library APIs."
+          $commit | Set-Content (Join-Path $out 'blender-dependency-commit.txt') -Encoding ascii
+      - name: Upload matching verified text and arithmetic libraries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-text-math-windows-arm64-release
+          path: ${{ runner.temp }}/text-math-result
+          if-no-files-found: error
+          retention-days: 7
