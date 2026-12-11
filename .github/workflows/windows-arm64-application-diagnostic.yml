@@ -152,28 +152,44 @@ jobs:
           $py = Join-Path $inputs 'python/python.exe'
           Run $py @('assemble_verified_sdk.py',$inputs,$sdk,'--render-deps')
           if (!(Test-Path (Join-Path $sdk 'sdk-pe-manifest.json') -PathType Leaf)) { throw 'No SDK manifest emitted' }
-          function UniqueGmpFile([string[]]$names) {
-            $hits = @($names | ForEach-Object { Join-Path "$sdk/gmp/lib" $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
-            if ($hits.Count -ne 1) { Get-ChildItem "$sdk/gmp/lib" | Select-Object Name; throw "Expected one native GMP file from: $names" }
-            return (Split-Path -Leaf $hits[0])
-          }
-          $coreLib = UniqueGmpFile @('gmp.dll.lib','libgmp-10.lib')
-          $cppLib = UniqueGmpFile @('gmpxx.dll.lib','libgmpxx.lib','gmpxx.lib')
-          $coreDll = UniqueGmpFile @('gmp.dll','libgmp-10.dll')
-          $cppDll = UniqueGmpFile @('gmpxx.dll','libgmpxx.dll')
-          $platform = 'blender-3.6.23/build_files/cmake/platform/platform_win32.cmake'
-          $content = Get-Content -LiteralPath $platform -Raw
-          if (!$content.Contains('/libgmp-10.lib') -or !$content.Contains('/libgmpxx.lib')) { throw 'Expected GMP CMake paths absent' }
-          $content.Replace('/libgmp-10.lib',"/$coreLib").Replace('/libgmpxx.lib',"/$cppLib") | Set-Content -LiteralPath $platform -Encoding utf8
-          $creator = 'blender-3.6.23/source/creator/CMakeLists.txt'
-          $content = Get-Content -LiteralPath $creator -Raw
-          if (!$content.Contains('/libgmp-10.dll') -or !$content.Contains('/libgmpxx.dll')) { throw 'Expected GMP install names absent' }
-          $content.Replace('/libgmp-10.dll',"/$coreDll").Replace('/libgmpxx.dll',"/$cppDll") | Set-Content -LiteralPath $creator -Encoding utf8
-          $env:PATH = "$sdk/gmp/lib;$env:PATH"
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
           if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
           $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          $gmp = "$sdk/gmp"
+          Get-ChildItem $gmp -Recurse -File | Where-Object { $_.Extension -in '.lib','.dll' } | ForEach-Object FullName
+          $coreLib = "$gmp/lib/gmp.dll.lib"
+          $cppLibs = @(Get-ChildItem "$gmp/lib" -Filter '*gmpxx*.lib' -File | Where-Object { $_.Name -in 'gmpxx.dll.lib','gmpxx.lib','libgmpxx.lib' })
+          if (!(Test-Path $coreLib -PathType Leaf) -or $cppLibs.Count -ne 1) { throw 'Could not locate the two native GMP import libraries' }
+          $cppLib = $cppLibs[0].FullName
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          dumpbin /all "$coreLib" > gmp-core-import.txt
+          if errorlevel 1 exit /b 1
+          dumpbin /all "$cppLib" > gmp-cpp-import.txt
+          exit /b %ERRORLEVEL%
+          "@ | Set-Content gmp-import.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','gmp-import.cmd')
+          function ResolveGmpDll([string]$report) {
+            $names = @(Get-Content $report | Select-String 'DLL name\s*:\s*([a-zA-Z0-9_.+-]+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique)
+            if ($names.Count -ne 1) { throw "Unexpected DLL names in $($report): $names" }
+            $found = @(Get-ChildItem $gmp -Recurse -File -Filter $names[0])
+            if ($found.Count -ne 1) { throw "Cannot find unique runtime DLL named $($names[0])" }
+            return $found[0].FullName.Replace('\','/')
+          }
+          $coreDll = ResolveGmpDll 'gmp-core-import.txt'
+          $cppDll = ResolveGmpDll 'gmp-cpp-import.txt'
+          $platform = 'blender-3.6.23/build_files/cmake/platform/platform_win32.cmake'
+          $content = Get-Content -LiteralPath $platform -Raw
+          if (!$content.Contains('/libgmp-10.lib') -or !$content.Contains('/libgmpxx.lib')) { throw 'Expected GMP CMake paths absent' }
+          $content.Replace('LIBDIR/gmp/lib/libgmp-10.lib',$coreLib).Replace('LIBDIR/gmp/lib/libgmpxx.lib',$cppLib.Replace('\','/')) | Set-Content -LiteralPath $platform -Encoding utf8
+          $creator = 'blender-3.6.23/source/creator/CMakeLists.txt'
+          $content = Get-Content -LiteralPath $creator -Raw
+          if (!$content.Contains('/libgmp-10.dll') -or !$content.Contains('/libgmpxx.dll')) { throw 'Expected GMP install names absent' }
+          $content.Replace('LIBDIR/gmp/lib/libgmp-10.dll',$coreDll).Replace('LIBDIR/gmp/lib/libgmpxx.dll',$cppDll) | Set-Content -LiteralPath $creator -Encoding utf8
+          $env:PATH = "$(Split-Path $coreDll -Parent);$(Split-Path $cppDll -Parent);$env:PATH"
           @"
           @echo off
           call "$vcvars" arm64
