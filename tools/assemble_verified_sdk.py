@@ -34,7 +34,7 @@ def copy_tree(src, dest):
     shutil.copytree(require_dir(src), dest)
 
 
-def stage(inputs, sdk):
+def stage(inputs, sdk, render_deps=False, osl_deps=False):
     """The caller must supply the independently verified artifact directories."""
     if sdk.exists():
         raise FileExistsError(f"Refusing to overlay an existing SDK: {sdk}")
@@ -44,12 +44,34 @@ def stage(inputs, sdk):
     for name in ("tbb", "boost", "openvdb", "fftw3", "openpgl", "python", "numpy"):
         require_dir(inputs / name)
 
+    if osl_deps and not render_deps:
+        raise ValueError("OSL staging requires image and rendering dependencies")
+    render = ("openimageio", "opencolorio", "openimagedenoise") if render_deps else ()
+    for name in render:
+        require_dir(inputs / name)
+    for name in (("llvm", "clang", "osl") if osl_deps else ()):
+        require_dir(inputs / name)
+
     sdk.mkdir(parents=True)
     for family, packages in PACKAGES.items():
         for name in packages:
             copy_tree(inputs / family / name, sdk / name)
     for name in ("tbb", "boost", "openvdb", "fftw3", "openpgl"):
         copy_tree(inputs / name, sdk / name)
+    for name in render:
+        copy_tree(inputs / name / name if name == "openimagedenoise" else inputs / name, sdk / name)
+    if osl_deps:
+        for name in ("llvm", "osl"):
+            copy_tree(inputs / name, sdk / name)
+        clang = inputs / "clang"
+        for name in ("clang", "clang-c"):
+            copy_tree(clang / "include" / name, sdk / "llvm" / "include" / name)
+        libs = sorted((clang / "lib").glob("clang*.lib"))
+        if len(libs) < 10:
+            raise RuntimeError("Incomplete Clang frontend SDK")
+        for lib in libs:
+            shutil.copy2(lib, sdk / "llvm" / "lib" / lib.name)
+
     boost = sdk / "boost" / "include"
     (boost / "boost-1_80" / "boost").rename(boost / "boost")
     (boost / "boost-1_80").rmdir()
@@ -108,8 +130,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path, help="root of extracted, independently verified artifacts")
     parser.add_argument("sdk", type=Path, help="new target directory (must not exist)")
+    parser.add_argument("--render-deps", action="store_true")
+    parser.add_argument("--osl-deps", action="store_true")
     args = parser.parse_args()
-    stage(args.inputs.resolve(), args.sdk.resolve())
+    stage(args.inputs.resolve(), args.sdk.resolve(), args.render_deps, args.osl_deps)
 
 
 if __name__ == "__main__":
