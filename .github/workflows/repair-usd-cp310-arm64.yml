@@ -227,6 +227,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Native OpenUSD build failed: $LASTEXITCODE" }
           $deps=Get-Content usd-imports.txt -Raw
           if ($deps -notmatch 'python310\.dll' -or $deps -match 'python311\.dll|boost_python311' -or !(Select-String usd-headers.txt -Pattern 'AA64 machine' -Quiet)) { throw 'Wrong Python ABI or PE architecture in rebuilt OpenUSD' }
+      - name: Preserve compiled ARM64 USD before runtime validation
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: checkpoint-openusd2311-materialx1387-cp310-arm64
+          path: ${{ runner.temp }}/bl36-usd-repair/out/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 1
+      - name: Test the installed USD and MaterialX Python runtime
+        shell: pwsh
+        run: |
+          $work=(Join-Path $env:RUNNER_TEMP 'bl36-usd-repair').Replace('\','/')
+          $sdk="$work/sdk"
+          $py=(Join-Path $env:RUNNER_TEMP 'blender36-inputs/python/python.exe').Replace('\','/')
+          $pyRoot="$sdk/python/310"
+          $mx="$work/out/materialx"
+          $pfx="$work/out/usd"
+          $env:PATH = "$mx/bin;$pfx/lib;$sdk/boost/lib;$sdk/tbb/bin;$sdk/openimageio/bin;$sdk/openexr/bin;$sdk/imath/bin;$sdk/openvdb/bin;$sdk/opencolorio/lib;$pyRoot/bin;$env:PATH"
+          $env:PYTHONPATH = "$pfx/lib/python;$mx/python"
+          Set-Location $work
           @'
           import os
           import sys
@@ -236,13 +256,24 @@ jobs:
           from pxr import Usd, UsdGeom
           import MaterialX
           assert sys.version_info[:2] == (3, 10)
-          stage = Usd.Stage.CreateInMemory()
-          UsdGeom.Cube.Define(stage, '/ARM64')
-          assert Usd.Stage.Open(stage.GetRootLayer()).GetPrimAtPath('/ARM64')
+          from tempfile import TemporaryDirectory
+          with TemporaryDirectory() as tmp:
+              path = (Path(tmp) / 'arm64-test.usda').as_posix()
+              stage = Usd.Stage.CreateNew(path)
+              cube = UsdGeom.Cube.Define(stage, '/ARM64')
+              assert cube and cube.GetSizeAttr().Set(3.5), 'USD cube authoring failed'
+              assert stage.GetRootLayer().Save(), 'USD save failed'
+              del cube, stage
+              reopened = Usd.Stage.Open(path)
+              assert reopened, 'USD reopen failed'
+              cube = UsdGeom.Cube.Get(reopened, '/ARM64')
+              assert cube and cube.GetSizeAttr().Get() == 3.5, 'USD cube did not round-trip'
+              del cube, reopened
           assert MaterialX.createDocument()
           print('OPENUSD_CP310_ARM64_STAGE_OK')
           '@ | Set-Content smoke.py -Encoding utf8
-          Run $py @('smoke.py')
+          & $py smoke.py
+          if ($LASTEXITCODE -ne 0) { throw "USD runtime validation failed: $LASTEXITCODE" }
       - name: Upload verified ARM64 OpenUSD and MaterialX with Python 3.10 bindings
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
