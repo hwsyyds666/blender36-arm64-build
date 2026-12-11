@@ -120,7 +120,7 @@ jobs:
           $pack = Join-Path $pwd 'package_verified_arm64_msi.ps1'
           $base = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build'
           Run curl.exe @('-fLSs','--retry','2','-o',$guard,"$base/209d30a5b55670d3a49446e8b751f3f46bc364f0/tools/verify_arm64.py")
-          Run curl.exe @('-fLSs','--retry','2','-o',$smoke,"$base/1ac3ad51ae9191e0cb1828ebf6907dd71fe0d96d/tools/smoke_blender_release_with_usd.py")
+          Run curl.exe @('-fLSs','--retry','2','-o',$smoke,"$base/c0521ff1c890a58877870c83b7421cd9522455a1/tools/smoke_blender_release_with_usd.py")
           Run curl.exe @('-fLSs','--retry','2','-o',$pack,"$base/51ffdbac6f77650596bea3cd093e402df03f3e82/tools/package_verified_arm64_msi.ps1")
           $s = $env:BL36_STAGE
           $py = Join-Path $s '3.6/python/bin/python.exe'
