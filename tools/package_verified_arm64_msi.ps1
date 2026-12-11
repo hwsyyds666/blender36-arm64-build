@@ -30,6 +30,7 @@ $toolsPath = Join-Path $out 'tools'
 Run dotnet @('tool','install','wix','--version','4.0.6','--tool-path',$toolsPath)
 $env:PATH = "$toolsPath;$env:PATH"
 Run wix @('--version')
+Run wix @('extension','add','-g','WixToolset.UI.wixext/4.0.6')
 $cmake = @"
 set(CPACK_GENERATOR WIX)
 set(CPACK_WIX_VERSION 4)
@@ -37,8 +38,7 @@ set(CPACK_WIX_ARCHITECTURE arm64)
 set(CPACK_WIX_SIZEOF_VOID_P 8)
 set(CPACK_SIZEOF_VOID_P 8)
 set(CPACK_WIX_INSTALL_SCOPE perMachine)
-set(CPACK_WIX_SKIP_WIX_UI_EXTENSION TRUE)
-set(CPACK_WIX_UI_REF "")
+set(CPACK_WIX_UI_REF WixUI_InstallDir)
 set(CPACK_WIX_UPGRADE_GUID "$UpgradeGuid")
 set(CPACK_PACKAGE_NAME "$PackageName")
 set(CPACK_PACKAGE_VENDOR "Community build")
