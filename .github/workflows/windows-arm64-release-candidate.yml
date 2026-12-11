@@ -155,7 +155,14 @@ jobs:
           run-id: 48809528522
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bl36-official-addons
-      - name: Compile Blender application objects on native Windows ARM64
+      - name: Restore the verified-link checkpoint for packaging
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: diagnostics-native-linked-executable-not-an-installer
+          run-id: 48836390338
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-linked-checkpoint
+      - name: Recreate installer inputs around the linked native Blender executable
         id: native-compile
         run: |
           $ErrorActionPreference = 'Stop'
@@ -371,7 +378,24 @@ jobs:
           $($boostRuntime -join "`n")
             RELEASE
           )
-          "@ | Add-Content -LiteralPath $creator -Encoding utf8
+          "@ | Set-Content -LiteralPath release-boost-install.cmake -Encoding utf8
+          $creatorSource = Get-Content -LiteralPath $creator -Raw
+          $body = Get-Content -LiteralPath release-boost-install.cmake -Raw
+          if (!$creatorSource.Contains('  windows_generate_shared_manifest()')) { throw 'Could not locate the Release side-by-side manifest generator' }
+          $creatorSource = $creatorSource.Replace('  windows_generate_shared_manifest()', "$body`n  windows_generate_shared_manifest()")
+          $soundFiles = @(Get-ChildItem "$sdk/sndfile" -Recurse -File -Filter '*sndfile*.dll')
+          if ($soundFiles.Count -ne 1) { throw "Expected unique native libsndfile runtime, found $($soundFiles.Count)" }
+          $soundPath = $soundFiles[0].FullName.Replace('\','/')
+          $creatorSource = $creatorSource.Replace('${LIBDIR}/sndfile/lib/libsndfile-1.dll', '"' + $soundPath + '"')
+          $shaderPattern = '(?ms)^  windows_install_shared_manifest\(\s+FILES \$\{LIBDIR\}/shaderc/bin/shaderc_shared(?:_d)?\.dll\s+(?:RELEASE|DEBUG)\s+\)'
+          if ([regex]::Matches($creatorSource,$shaderPattern).Count -ne 2) { throw 'Expected legacy shaderc install declarations missing' }
+          $creatorSource = [regex]::Replace($creatorSource,$shaderPattern,{ param($m) "  if(WITH_VULKAN_BACKEND)`n" + $m.Value + "`n  endif()" })
+          $creatorSource | Set-Content -LiteralPath $creator -Encoding utf8
+          $checkpoint = @(Get-ChildItem "$env:RUNNER_TEMP/bl36-linked-checkpoint" -Recurse -File -Filter blender.exe)
+          if ($checkpoint.Count -ne 1) { throw "Expected exactly one linked Blender checkpoint: $($checkpoint.Count)" }
+          $bytes = [IO.File]::ReadAllBytes($checkpoint[0].FullName)
+          if ($bytes.Length -lt 10000000 -or [BitConverter]::ToUInt16($bytes,0) -ne 0x5a4d -or [BitConverter]::ToUInt32($bytes,[BitConverter]::ToInt32($bytes,0x3c)) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,4 + [BitConverter]::ToInt32($bytes,0x3c)) -ne 0xaa64) { throw 'Invalid native Blender checkpoint' }
+          Get-FileHash -LiteralPath $checkpoint[0].FullName -Algorithm SHA256 | Format-List
           $env:PATH = "$(Split-Path $coreDll -Parent);$(Split-Path $cppDll -Parent);$env:PATH"
           @'
           $m = @(Get-Content openxr-headers.txt | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
@@ -405,20 +429,33 @@ jobs:
           if errorlevel 1 exit /b 1
           if not exist "$mxRoot/bin/MaterialXCore.dll" exit /b 1
           if not exist "$mxRoot/python/Release/MaterialX/__init__.py" exit /b 1
-          cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=ON "-DCMAKE_C_FLAGS=/wd5287" -DCYCLES_OSL="$sdk/osl" -DLLVM_ROOT_DIR="$sdk/llvm" -DBLENDER_ARM64_OIDN22=ON -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
+          del /q "$mxRoot/python/Release/MaterialX/*.lib"
+          cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=ON "-DCMAKE_C_FLAGS=/wd5287" -DCYCLES_OSL="$sdk/osl" -DLLVM_ROOT_DIR="$sdk/llvm" -DBLENDER_ARM64_OIDN22=ON -DWITH_WINDOWS_PDB=OFF -DWITH_VULKAN_BACKEND=OFF -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
           if errorlevel 1 exit /b 1
           ninja -C build -t inputs blender > linked-inputs.txt
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File check-inputs.ps1
           if errorlevel 1 exit /b 1
-          cmake --build build --target blender --parallel 3 -- -k 14
+          ninja -C build -t targets all > ninja-targets.txt
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File build-launchers.ps1
           exit /b %ERRORLEVEL%
           "@ | Set-Content configure.cmd -Encoding ascii
+          @'
+          $ErrorActionPreference = 'Stop'
+          $targets = @('blender-launcher')
+          foreach ($target in 'BlendThumb','extern_draco') {
+            if (Select-String -LiteralPath ninja-targets.txt -Pattern "^${target}: " -Quiet) { $targets += $target }
+          }
+          & cmake --build build --target @targets --parallel 3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          '@ | Set-Content build-launchers.ps1 -Encoding utf8
           & cmd.exe /d /c configure.cmd 2>&1 | Tee-Object -FilePath build.log
           $code = $LASTEXITCODE
           if ($code -ne 0) { throw "Native Blender compile diagnostic failed: $code" }
-          if (!(Test-Path build/bin/blender.exe -PathType Leaf)) { throw 'Expected diagnostic Blender executable missing after link' }
-          Write-Output 'Blender link diagnostic finished with OSL requested; installer and runtime tests are still required.'
+          Copy-Item -LiteralPath $checkpoint[0].FullName -Destination build/bin/blender.exe
+          if ((Get-FileHash -LiteralPath build/bin/blender.exe).Hash -ne (Get-FileHash -LiteralPath $checkpoint[0].FullName).Hash) { throw 'Linked Blender checkpoint changed during staging' }
+          Write-Output 'Restored the exact linked native Blender 3.6.23 executable; running install and real runtime tests next.'
       - name: Install and verify the staged Blender release
         id: release-stage
         run: |
