@@ -111,10 +111,19 @@ jobs:
               $arch = [BitConverter]::ToUInt16($bytes,$pe+4)
               Write-Output "Replaced foreign CRT DLL with native ARM64: $($file.Name)"
             }
+            if ($arch -ne 0xaa64 -and $file.DirectoryName -match '[\\/]pip[\\/]_vendor[\\/]distlib$' -and $file.Name -match '^[tw](32|64)\.exe$') {
+              # Cross-target pip launcher templates are data for other architectures.
+              # The actual native launcher selection is tested below.
+              Remove-Item -LiteralPath $file.FullName
+              Write-Output "Omitted pip's foreign launcher template: $($file.Name)"
+              continue
+            }
             if ($arch -ne 0xaa64) { throw ('Non-ARM64 payload: {0} / 0x{1:X4}' -f $file.Name,$arch) }
           }
           & .\python.exe -c 'import ssl, ctypes, sqlite3, zlib, bz2, lzma'
           if ($LASTEXITCODE -ne 0) { throw 'Packaged CPython failed required imports' }
+          & .\python.exe -c 'import struct; from pip._vendor.distlib.scripts import ScriptMaker; maker = ScriptMaker(None, None); launchers = [maker._get_launcher(k) for k in ("t","w")]; assert all(struct.unpack_from("<H", b, struct.unpack_from("<I", b, 60)[0]+4)[0] == 0xAA64 for b in launchers); print("Both pip launcher templates are native ARM64")'
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged pip cannot build native ARM64 launchers' }
           $passed = @($native | Where-Object { Test-Path $_.FullName -PathType Leaf }).Count
           Write-Output "Validated CPython dependency: $passed ARM64 PE files"
       - name: Save verified dependency only, not a Blender installer
