@@ -1,4 +1,4 @@
-name: Compile Blender 3.6.23 ARM64 application diagnostic without OSL
+name: Compile Blender 3.6.23 ARM64 application diagnostic with OSL
 on:
   push:
     branches: [main]
@@ -127,6 +127,27 @@ jobs:
           run-id: 48803768481
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bl36-sdk-candidates
+      - name: Retrieve verified llvm SDK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-llvm12-windows-arm64-release
+          run-id: 48785229882
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/llvm
+      - name: Retrieve verified clang SDK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-clang12-windows-arm64-release
+          run-id: 48791043544
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/clang
+      - name: Retrieve verified osl SDK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-osl-windows-arm64-release
+          run-id: 48805577627
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/osl
       - name: Compile Blender application objects on native Windows ARM64
         run: |
           $ErrorActionPreference = 'Stop'
@@ -157,7 +178,7 @@ jobs:
           Fetch 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/065b3017a0732d1f213f11c6fe2fdab136325143/tools/fetch_release_assets.ps1' 'fetch_release_assets.ps1' ''
           & ./fetch_release_assets.ps1 -BlenderSource blender-3.6.23
           $py = Join-Path $inputs 'python/python.exe'
-          Run $py @('assemble_verified_sdk.py',$inputs,$sdk,'--render-deps')
+          Run $py @('assemble_verified_sdk.py',$inputs,$sdk,'--render-deps','--osl-deps')
           if (!(Test-Path (Join-Path $sdk 'sdk-pe-manifest.json') -PathType Leaf)) { throw 'No SDK manifest emitted' }
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
@@ -166,6 +187,38 @@ jobs:
           Run curl.exe @('-fLSs','--retry','3','-o','openxr.tar.gz','https://codeload.github.com/KhronosGroup/OpenXR-SDK/tar.gz/refs/tags/release-1.0.22')
           if ((Get-FileHash -LiteralPath openxr.tar.gz -Algorithm MD5).Hash -ne 'a2623ebab3d0b340bc16311b14f02075') { throw 'OpenXR source differs from Blender 3.6.23 pin' }
           Run tar.exe @('-xf','openxr.tar.gz')
+          @'
+          from pathlib import Path
+
+          src = Path("blender-3.6.23/intern/cycles/util")
+
+          def replace(file, before, after):
+              path = src / file
+              body = path.read_text(encoding="utf-8")
+              if body.count(before) != 1:
+                  raise RuntimeError(f"Expected one original compatibility edit in {path}")
+              path.write_text(body.replace(before, after), encoding="utf-8")
+
+          replace("defines.h",
+                  "defined(_M_X64) || defined(__aarch64__)",
+                  "defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)")
+          replace("math.h",
+                  '#elif defined(__aarch64__) || defined(_M_ARM64)\n  /* Assume the rbit',
+                  '#elif (defined(__aarch64__) || defined(_M_ARM64)) && !defined(_MSC_VER)\n  /* Assume the rbit')
+          replace("simd.h",
+                  '#    define __get_fpcr(__fpcr) __asm__ __volatile__("mrs %0,fpcr" : "=r"(__fpcr))\n'
+                  '#    define __set_fpcr(__fpcr) __asm__ __volatile__("msr fpcr,%0" : : "ri"(__fpcr))',
+                  '#    if defined(_MSC_VER) && defined(_M_ARM64)\n'
+                  '#      define __get_fpcr(__fpcr) ((__fpcr) = _ReadStatusReg(0x5A20))\n'
+                  '#      define __set_fpcr(__fpcr) _WriteStatusReg(0x5A20, (__fpcr))\n'
+                  '#    else\n'
+                  '#      define __get_fpcr(__fpcr) __asm__ __volatile__("mrs %0,fpcr" : "=r"(__fpcr))\n'
+                  '#      define __set_fpcr(__fpcr) __asm__ __volatile__("msr fpcr,%0" : : "ri"(__fpcr))\n'
+                  '#    endif')
+          '@ | Set-Content patch-cycles-msvc.py -Encoding ascii
+          Run $py @('patch-cycles-msvc.py')
+          $renderRuntimeDirs = @("$sdk/openimageio/bin","$sdk/openexr/bin","$sdk/imath/bin","$sdk/tbb/bin","$sdk/boost/lib")
+          $env:PATH = ($renderRuntimeDirs -join ';') + ";$env:PATH"
           $newDeps = Join-Path $env:RUNNER_TEMP 'bl36-sdk-candidates'
           $extraDirs = @('alembic','ffmpeg','haru','openal','opencollada','opensubdiv','potrace','sdl','usd','xml2')
           foreach ($name in $extraDirs) {
@@ -248,7 +301,7 @@ jobs:
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File check-openxr.ps1
           if errorlevel 1 exit /b 1
-          cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=OFF -DBLENDER_ARM64_OIDN22=ON -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
+          cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=ON -DOSL_ROOT_DIR="$sdk/osl" -DLLVM_ROOT_DIR="$sdk/llvm" -DBLENDER_ARM64_OIDN22=ON -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
           if errorlevel 1 exit /b 1
           ninja -C build -t inputs blender > linked-inputs.txt
           if errorlevel 1 exit /b 1
@@ -262,7 +315,7 @@ jobs:
           if (Test-Path build.log) { Get-Content build.log -Tail 160 }
           if ($code -ne 0) { throw "Native Blender compile diagnostic failed: $code" }
           if (!(Test-Path build/bin/blender.exe -PathType Leaf)) { throw 'Expected diagnostic Blender executable missing after link' }
-          Write-Output 'Blender link diagnostic finished without OSL; this is not a release and cannot be distributed as the requested installer.'
+          Write-Output 'Blender link diagnostic finished with OSL requested; installer and runtime tests are still required.'
       - name: Preserve configure diagnostics if present
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
