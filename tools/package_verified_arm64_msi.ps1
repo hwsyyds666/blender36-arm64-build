@@ -34,6 +34,8 @@ $cmake = @"
 set(CPACK_GENERATOR WIX)
 set(CPACK_WIX_VERSION 4)
 set(CPACK_WIX_ARCHITECTURE arm64)
+set(CPACK_WIX_SIZEOF_VOID_P 8)
+set(CPACK_SIZEOF_VOID_P 8)
 set(CPACK_WIX_INSTALL_SCOPE perMachine)
 set(CPACK_WIX_SKIP_WIX_UI_EXTENSION TRUE)
 set(CPACK_WIX_UI_REF "")
@@ -54,7 +56,12 @@ set(CPACK_INSTALLED_DIRECTORIES "$payloadPath;/")
 "@
 $cfg = Join-Path $out 'package.cmake'
 $cmake | Set-Content -LiteralPath $cfg -Encoding utf8
-Run cpack @('--config',$cfg,'-B',$out)
+try {
+  Run cpack @('--config',$cfg,'-B',$out)
+} catch {
+  Get-ChildItem -LiteralPath $out -Recurse -File -Filter wix.log | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 60 }
+  throw
+}
 $msi = Join-Path $out "$BaseName.msi"
 if (!(Test-Path -LiteralPath $msi -PathType Leaf)) { throw 'CPack did not produce expected MSI' }
 $installer = New-Object -ComObject WindowsInstaller.Installer
