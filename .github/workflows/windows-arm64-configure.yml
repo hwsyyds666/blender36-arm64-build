@@ -85,13 +85,20 @@ jobs:
           run-id: 48780689952
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/blender36-inputs/openvdb
+      - name: Retrieve verified text, image and GL support libraries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-text-math-windows-arm64-release
+          run-id: 48783664551
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/text_math
       - name: Assemble the verified SDK and attempt Blender Release configuration
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Wrong runner: $env:RUNNER_ARCH" }
-          $work = Join-Path $env:RUNNER_TEMP 'blender36-app'
+          $work = (Join-Path $env:RUNNER_TEMP 'blender36-app').Replace('\','/')
           $inputs = Join-Path $env:RUNNER_TEMP 'blender36-inputs'
-          $sdk = Join-Path $work 'sdk'
+          $sdk = (Join-Path $work 'sdk').Replace('\','/')
           New-Item -ItemType Directory -Force $work | Out-Null
           Set-Location $work
           function Run([string]$command,[string[]]$arguments) {
@@ -104,7 +111,7 @@ jobs:
           }
           Fetch 'https://codeload.github.com/blender/blender/tar.gz/refs/tags/v3.6.23' 'blender.tar.gz' '41259492d8cbb6aa8e376b692b6820005be1f019df3315e98775a4d3fea65a72'
           Fetch 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/49634375c90d60f0cc4026b5fca563e36f6e40cb/patches/blender36-arm64-application.patch' 'arm64-app.patch' '34459ec4f27c8717fea5abc2da355fe7520ff910bbdd656fae45c1741044cdaf'
-          $scripts = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/890b1120f274176544c79f8d28a2a07666e49e6b/tools'
+          $scripts = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/dbe6824655489e494ee953373075241e01e3c601/tools'
           Fetch "$scripts/assemble_verified_sdk.py" 'assemble_verified_sdk.py' ''
           Fetch "$scripts/verify_arm64.py" 'verify_arm64.py' ''
           Run tar.exe @('-xf','blender.tar.gz')
