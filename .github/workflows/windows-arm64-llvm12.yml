@@ -1,0 +1,72 @@
+name: Build Blender 3.6 LLVM 12 on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-llvm12.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  llvm12:
+    runs-on: windows-11-arm
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Build exact LLVM backend for the original Blender OSL stack
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unexpected runner: $env:RUNNER_ARCH" }
+          $work = Join-Path $env:RUNNER_TEMP 'bl36-llvm12'
+          $out = (Join-Path $env:RUNNER_TEMP 'bl36-llvm12-sdk').Replace('\','/')
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          Run curl.exe @('-fLSs','--retry','3','-o','llvm.tar.xz','https://github.com/llvm/llvm-project/releases/download/llvmorg-12.0.0/llvm-project-12.0.0.src.tar.xz')
+          if ((Get-FileHash -LiteralPath llvm.tar.xz -Algorithm SHA256).Hash -ne '9ed1688943a4402d7c904cc4515798cdb20080066efa010fe7e1f2551b423628') { throw 'LLVM checksum mismatch' }
+          Run tar.exe @('-xf','llvm.tar.xz')
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Missing Visual Studio ARM64 toolchain' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          if /i not "%VSCMD_ARG_TGT_ARCH%"=="arm64" exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cmake -S llvm-project-12.0.0.src/llvm -B build -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$out" -DLLVM_TARGETS_TO_BUILD=AArch64 -DLLVM_TARGET_ARCH=AArch64 -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_BUILD_LLVM_C_DYLIB=OFF -DLLVM_BUILD_TOOLS=OFF -DLLVM_PARALLEL_LINK_JOBS=1 "-DCMAKE_CXX_FLAGS=/bigobj"
+          if errorlevel 1 exit /b 1
+          cmake --build build --target llvm-config --parallel 4
+          if errorlevel 1 exit /b 1
+          cmake --build build --target install --parallel 4
+          "@ | Set-Content build-native.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build-native.cmd')
+          $config = Join-Path $out 'bin/llvm-config.exe'
+          if (!(Test-Path $config -PathType Leaf)) {
+            Copy-Item build/bin/llvm-config.exe (New-Item -ItemType Directory -Force (Join-Path $out 'bin')).FullName
+          }
+          $v = & $config --version
+          if ($LASTEXITCODE -ne 0 -or $v -notmatch '^12\.0\.0$') { throw "Native llvm-config failed or wrong version: $v" }
+          $targets = & $config --targets-built
+          if ($LASTEXITCODE -ne 0 -or $targets -notmatch '\bAArch64\b') { throw "Missing backend: $targets" }
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          foreach ($file in 'bin/llvm-config.exe','lib/LLVMCore.lib','lib/LLVMAArch64CodeGen.lib','lib/LLVMExecutionEngine.lib') {
+            $h = & $dumpbin /headers (Join-Path $out $file)
+            if ($LASTEXITCODE -ne 0) { throw "Missing/unreadable: $file" }
+            $m = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw "Not ARM64: $file ($m)" }
+          }
+          Write-Output 'Native LLVM 12.0.0 llvm-config execution and checking four key ARM64 binaries passed.'
+      - name: Upload verified LLVM development snapshot
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-llvm12-windows-arm64-release
+          path: ${{ runner.temp }}/bl36-llvm12-sdk
+          if-no-files-found: error
+          retention-days: 7
