@@ -1,0 +1,71 @@
+name: Blender 3.6.23 Windows ARM64 preflight
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Build and run a native ARM64 Release compiler probe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unexpected runner architecture: $env:RUNNER_ARCH" }
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free, Root
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 C/C++ tools not found' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          $dir = Join-Path $env:RUNNER_TEMP 'blender-arm64-preflight'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Set-Location $dir
+          @'
+          #if !defined(_M_ARM64) || defined(_M_ARM64EC)
+          #error Expected a native ARM64 target
+          #endif
+          int main(void) { return 0; }
+          '@ | Set-Content probe.c
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          cl /nologo /O2 /DNDEBUG probe.c /Fe:probe.exe
+          "@ | Set-Content build-probe.cmd -Encoding ascii
+          & cmd.exe /d /c build-probe.cmd
+          if ($LASTEXITCODE -ne 0) { throw "MSVC failed: $LASTEXITCODE" }
+          $data = [IO.File]::ReadAllBytes((Resolve-Path 'probe.exe').Path)
+          $peOffset = [BitConverter]::ToInt32($data, 0x3c)
+          $machine = [BitConverter]::ToUInt16($data, $peOffset+4)
+          if ($machine -ne 0xAA64) { throw ('Wrong PE machine: 0x{0:X4}' -f $machine) }
+          & .\probe.exe
+          if ($LASTEXITCODE -ne 0) { throw "ARM64 probe did not execute: $LASTEXITCODE" }
+          Write-Output 'Native ARM64 PE probe passed (0xAA64). This executable is not Blender.'
+      - name: Check 3.6.23 sources against upstream ARM64 commits
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'blender-arm64-preflight'
+          Set-Location $dir
+          function Fetch([string]$url,[string]$name,[string]$sha) {
+            Invoke-WebRequest -Uri $url -OutFile $name
+            if ((Get-FileHash $name -Algorithm SHA256).Hash -ne $sha) { throw "Checksum mismatch: $name" }
+          }
+          Fetch 'https://codeload.github.com/blender/blender/tar.gz/refs/tags/v3.6.23' 'source.tar.gz' '41259492d8cbb6aa8e376b692b6820005be1f019df3315e98775a4d3fea65a72'
+          Fetch 'https://github.com/blender/blender/commit/7e3b83b146.patch' 'deps.patch' '4f3954521c003ac8f5eb5c5647c4932b5c1d9047a478d96e09c9751b93536af1'
+          Fetch 'https://github.com/blender/blender/commit/445fd42c61c0ce74a40a82d79fa5778528665d31.patch' 'app.patch' 'a0a752384aa4967eabe423cf0def5e5aa0cdead5ecf62d99064e231c73a4a4d9'
+          & tar.exe -xf source.tar.gz
+          if ($LASTEXITCODE -ne 0) { throw "Source extraction failed: $LASTEXITCODE" }
+          Set-Location blender-3.6.23
+          $failed = @()
+          foreach ($patch in 'deps.patch', 'app.patch') {
+            Write-Output "Checking $patch"
+            & git apply --check "../$patch"
+            if ($LASTEXITCODE -ne 0) { $failed += $patch }
+          }
+          if ($failed.Count) { throw "Porting conflicts remain ($($failed -join ', ')). No Blender build has run." }
