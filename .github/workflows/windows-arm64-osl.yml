@@ -107,6 +107,35 @@ jobs:
           Push-Location $src
           Run git @('apply','--check','../osl.patch')
           Run git @('apply','../osl.patch')
+          $util = 'src/liboslexec/llvm_util.cpp'
+          $original = Get-Content -LiteralPath $util -Raw
+          $edits = @(
+            @('    llvm::EngineBuilder engine_builder(', @'
+#if defined(_WIN32) && (defined(_M_ARM64) || defined(__aarch64__))
+    // The static LLVM SDK may have been configured from an x64 host.
+    // JIT shaders for the process ABI, not the default host triple.
+    module()->setTargetTriple("aarch64-pc-windows-msvc");
+    module()->setDataLayout("");
+#endif
+    llvm::EngineBuilder engine_builder(
+'@),
+            @('    if (!initCpuFeatures()) {', @'
+#if defined(_WIN32) && (defined(_M_ARM64) || defined(__aarch64__))
+    // This OSL release only lists x86 SIMD features. Keep the scalar
+    // CPU shading path and use the baseline AArch64 code generator.
+    m_target_isa = TargetISA::NONE;
+    return true;
+#endif
+    if (!initCpuFeatures()) {
+'@)
+          )
+          $patched = $original
+          foreach ($edit in $edits) {
+            $count = [regex]::Matches($patched,[regex]::Escape($edit[0])).Count
+            if ($count -ne 1) { throw "Unrecognized pinned OSL source: $($edit[0]) ($count matches)" }
+            $patched = $patched.Replace($edit[0],$edit[1])
+          }
+          Set-Content -LiteralPath $util -Value $patched -Encoding utf8
           Pop-Location
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
@@ -166,7 +195,7 @@ jobs:
             $m = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
             if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw "Non-ARM64 OSL payload: $($file.Name): $m" }
           }
-          Write-Output "Native OSL shader compilation and bytecode inspection passed; rendering integration pending; verified $($files.Count) ARM64 binaries."
+          Write-Output "Native OSL shader compilation and bytecode inspection passed; ARM64 JIT rendering still requires verification; verified $($files.Count) ARM64 binaries."
       - name: Upload verified native OSL SDK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
