@@ -14,6 +14,7 @@ PACKAGES = {
     "compression": ("blosc", "pthreads"),
     "foundation": ("png", "jpeg", "zstd", "brotli", "webp"),
     "geometry": ("embree", "openjpeg", "pugixml", "sndfile"),
+    "text_math": ("freetype", "harfbuzz", "fribidi", "tiff", "gmp", "epoxy", "sse2neon"),
 }
 
 
