@@ -148,6 +148,13 @@ jobs:
           run-id: 48805577627
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/blender36-inputs/osl
+      - name: Retrieve verified official Blender 3.6.23 addons
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-official-release-addons
+          run-id: 48809528522
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-official-addons
       - name: Compile Blender application objects on native Windows ARM64
         run: |
           $ErrorActionPreference = 'Stop'
@@ -177,6 +184,9 @@ jobs:
           Pop-Location
           Fetch 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/065b3017a0732d1f213f11c6fe2fdab136325143/tools/fetch_release_assets.ps1' 'fetch_release_assets.ps1' ''
           & ./fetch_release_assets.ps1 -BlenderSource blender-3.6.23
+          $addons = Join-Path $env:RUNNER_TEMP 'bl36-official-addons/addons'
+          if (!(Test-Path "$addons/io_scene_fbx/__init__.py" -PathType Leaf)) { throw 'Missing official addon package' }
+          Copy-Item -LiteralPath $addons -Destination blender-3.6.23/scripts -Recurse
           $py = Join-Path $inputs 'python/python.exe'
           Run $py @('assemble_verified_sdk.py',$inputs,$sdk,'--render-deps','--osl-deps')
           if (!(Test-Path (Join-Path $sdk 'sdk-pe-manifest.json') -PathType Leaf)) { throw 'No SDK manifest emitted' }
@@ -220,6 +230,25 @@ jobs:
                   '#include <chrono>\n\n#include "util/profiling.h"')
           replace("profiling.cpp", "uint64_t updates = 0;", "std::chrono::milliseconds::rep updates = 0;")
           replace("profiling.cpp", "std::chrono::system_clock::now()", "std::chrono::steady_clock::now()")
+          system = src / "system.cpp"
+          body = system.read_text(encoding="utf-8")
+          brand_guard = "#elif defined(WIN32) || defined(__x86_64__) || defined(__i386__)"
+          if body.count(brand_guard) != 1:
+              raise RuntimeError("Expected one CPUID brand check")
+          system.write_text(body.replace(brand_guard, '#elif defined(_WIN32) && defined(_M_ARM64)\n  return "Windows ARM64";\n' + brand_guard), encoding="utf-8")
+
+          import re
+          editor = Path("blender-3.6.23/source/blender/editors")
+          single_literal = re.compile(r'\bRNA_warning\(\s*("(?:[^"\\]|\\.)*")\s*\)')
+          warnings_fixed = 0
+          for path in editor.rglob("*.cc"):
+              text = path.read_text(encoding="utf-8")
+              updated, count = single_literal.subn(r'RNA_warning("%s", \1)', text)
+              if count:
+                  path.write_text(updated, encoding="utf-8")
+                  warnings_fixed += count
+          if not warnings_fixed:
+              raise RuntimeError("Missing old zero-vararg RNA_warning call sites")
           '@ | Set-Content patch-cycles-msvc.py -Encoding ascii
           Run $py @('patch-cycles-msvc.py')
           $renderRuntimeDirs = @("$sdk/openimageio/bin","$sdk/openexr/bin","$sdk/imath/bin","$sdk/tbb/bin","$sdk/boost/lib")
@@ -246,6 +275,23 @@ jobs:
             }
           }
           Get-Content $verFile
+          $headersCommit = '022bb29c2a1a59c5e63284c0292d07007bbd10e4'
+          Run git @('init','wintab-headers')
+          Push-Location wintab-headers
+          Run git @('remote','add','origin','https://projects.blender.org/blender/lib-windows_arm64.git')
+          Run git @('fetch','--depth','1','origin',$headersCommit)
+          Run git @('sparse-checkout','set','wintab/include')
+          $env:GIT_LFS_SKIP_SMUDGE = '1'
+          Run git @('checkout','--detach',$headersCommit)
+          Remove-Item Env:GIT_LFS_SKIP_SMUDGE
+          Run git @('lfs','pull','--include','wintab/include/**','origin')
+          foreach ($filename in 'wintab.h','pktdef.h') {
+            $candidate = "wintab/include/$filename"
+            if (!(Test-Path $candidate -PathType Leaf) -or (Get-Item $candidate).Length -lt 200) { throw "Missing native-compatible WinTab SDK header: $candidate" }
+          }
+          New-Item -ItemType Directory "$sdk/wintab/include" | Out-Null
+          Copy-Item 'wintab/include/*.h' "$sdk/wintab/include"
+          Pop-Location
           $gmp = "$sdk/gmp"
           Get-ChildItem $gmp -Recurse -File | Where-Object { $_.Extension -in '.lib','.dll' } | ForEach-Object FullName
           $coreLib = "$gmp/lib/gmp.dll.lib"
@@ -310,7 +356,7 @@ jobs:
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File check-openxr.ps1
           if errorlevel 1 exit /b 1
-          cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=ON -DCYCLES_OSL="$sdk/osl" -DLLVM_ROOT_DIR="$sdk/llvm" -DBLENDER_ARM64_OIDN22=ON -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
+          cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=ON "-DCMAKE_C_FLAGS=/wd5287" -DCYCLES_OSL="$sdk/osl" -DLLVM_ROOT_DIR="$sdk/llvm" -DBLENDER_ARM64_OIDN22=ON -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
           if errorlevel 1 exit /b 1
           ninja -C build -t inputs blender > linked-inputs.txt
           if errorlevel 1 exit /b 1
@@ -321,7 +367,7 @@ jobs:
           "@ | Set-Content configure.cmd -Encoding ascii
           & cmd.exe /d /c configure.cmd
           $code = $LASTEXITCODE
-          if (Test-Path build.log) { Get-Content build.log | Select-String 'FAILED:|fatal error|error [CL][0-9]|error LNK' | Select-Object -First 70; Get-Content build.log -Tail 55 }
+          if (Test-Path build.log) { Get-Content build.log | Select-String 'FAILED:|fatal error|error [CL][0-9]|error LNK' | Select-Object -First 70 | ForEach-Object Line; Get-Content build.log -Tail 55 }
           if ($code -ne 0) { throw "Native Blender compile diagnostic failed: $code" }
           if (!(Test-Path build/bin/blender.exe -PathType Leaf)) { throw 'Expected diagnostic Blender executable missing after link' }
           Write-Output 'Blender link diagnostic finished with OSL requested; installer and runtime tests are still required.'
