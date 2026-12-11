@@ -1,0 +1,104 @@
+name: Build Blender 3.6 TBB on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-tbb.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tbb:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Build and verify TBB 2020 Update 3 with the Blender ARM64 port
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unsupported runner: $env:RUNNER_ARCH" }
+          $work = Join-Path $env:RUNNER_TEMP 'tbb-build'
+          $out = Join-Path $env:RUNNER_TEMP 'blender36-tbb-arm64'
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          function Fetch([string]$url,[string]$file,[string]$sha) {
+            Invoke-WebRequest -Uri $url -OutFile $file
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) { throw "Checksum mismatch: $file" }
+          }
+          $port = 'https://raw.githubusercontent.com/blender/blender/7e3b83b1468cff4d51c541d1bca477b4763b499b/build_files/build_environment/patches'
+          Fetch 'https://codeload.github.com/oneapi-src/oneTBB/tar.gz/refs/tags/2020_U3' 'tbb.tar.gz' '2103cc6238c935664f87680618f6684d57501d4a2fa8ea8f6c97ad6ff7dc722a'
+          Fetch "$port/tbb.diff" 'tbb.diff' 'dd59216d6e1eb9b5484041872e9b74b6bb7a0bacf9bbeff15beb2ca531593423'
+          Fetch "$port/cmakelists_tbb.txt" 'tbb-cmake.txt' 'fa0186887f1acacedf5cd2acd0e85dde3c657d6d817cf2f8e411281045188daa'
+          Run tar.exe @('-xf','tbb.tar.gz')
+          Push-Location oneTBB-2020_U3
+          Run git @('apply','--check','../tbb.diff')
+          Run git @('apply','../tbb.diff')
+          Copy-Item ../tbb-cmake.txt CMakeLists.txt
+          Copy-Item build/vs2013/version_string.ver build/version_string.ver.in
+          Pop-Location
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvarsall.bat'
+          @'
+          #include <tbb/parallel_for.h>
+          #include <tbb/scalable_allocator.h>
+          #include <atomic>
+          #if !defined(_M_ARM64) || defined(_M_ARM64EC)
+          #error Native ARM64 required
+          #endif
+          int main() {
+            auto *buf = static_cast<int *>(scalable_malloc(sizeof(int) * 4096));
+            if (!buf) return 2;
+            std::atomic<int> sum{0};
+            tbb::parallel_for(0, 4096, [&](int n) {
+              buf[n] = n + 1;
+              sum.fetch_add(buf[n], std::memory_order_relaxed);
+            });
+            scalable_free(buf);
+            return sum == 8390656 ? 0 : 1;
+          }
+          '@ | Set-Content probe.cc
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cmake -S oneTBB-2020_U3 -B build-tbb -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SYSTEM_PROCESSOR=ARM64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$out" -DTBB_BUILD_SHARED=ON -DTBB_BUILD_TBBMALLOC=ON -DTBB_BUILD_TBBMALLOC_PROXY=ON -DTBB_BUILD_STATIC=OFF -DTBB_BUILD_TESTS=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build-tbb --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cl /nologo /O2 /EHsc /MD /I "$out/include" probe.cc /link /LIBPATH:"$out/lib" tbb.lib tbbmalloc.lib
+          "@ | Set-Content build-native.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build-native.cmd')
+          $env:PATH = "$(Join-Path $out 'bin');$env:PATH"
+          Run (Join-Path $work 'probe.exe') @()
+          Write-Output 'ARM64 TBB smoke test passed: parallel_for and scalable allocation.'
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          foreach ($name in 'tbb','tbbmalloc','tbbmalloc_proxy') {
+            foreach ($path in "bin/$name.dll","lib/$name.lib") {
+              $file = Join-Path $out $path
+              if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing: $file" }
+              $headers = & $dumpbin /headers $file
+              if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $file" }
+              $machines = @($headers | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+              if (!$machines.Count -or ($machines | Where-Object { $_ -ne 'AA64' })) { throw "Non-ARM64: $file ($machines)" }
+            }
+          }
+          Write-Output 'Verified all six TBB libraries and import libraries as ARM64.'
+          Copy-Item oneTBB-2020_U3/LICENSE (Join-Path $out LICENSE-tbb.txt)
+          Copy-Item tbb.diff (Join-Path $out blender-tbb-arm64.diff)
+          Copy-Item tbb-cmake.txt (Join-Path $out blender-tbb-cmake.txt)
+      - name: Upload verified TBB libraries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-tbb-windows-arm64-release
+          path: ${{ runner.temp }}/blender36-tbb-arm64
+          if-no-files-found: error
+          retention-days: 7
