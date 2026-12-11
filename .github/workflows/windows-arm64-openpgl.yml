@@ -38,6 +38,22 @@ jobs:
           Run curl.exe @('-fLSs','--retry','2','-o','openpgl.tar.gz','https://codeload.github.com/OpenPathGuidingLibrary/openpgl/tar.gz/refs/tags/v0.5.0')
           if ((Get-FileHash -LiteralPath openpgl.tar.gz -Algorithm SHA256).Hash -ne '1ec806d434d45e43e098f82ee9be0cb74928343898c57490b34ff80584e9805a') { throw 'OpenPGL checksum mismatch' }
           Run tar.exe @('-xf','openpgl.tar.gz')
+          function Replace-Exact([string]$file,[string]$before,[string]$after) {
+            $content = (Get-Content $file -Raw).Replace("`r`n","`n")
+            if (!$content.Contains($before)) { throw "Expected source text missing from $file" }
+            $content.Replace($before,$after) | Set-Content $file -NoNewline
+          }
+          $root = 'openpgl-0.5.0/third-party/embreeSrc/common/simd'
+          $neonHeader = "$root/arm/sse2neon.h"
+          Replace-Exact $neonHeader '#define SSE2NEON_H' "#define SSE2NEON_H`n#if defined(_WIN32)`n#include <malloc.h>`n#endif"
+          Replace-Exact $neonHeader "FORCE_INLINE void _mm_free(void *addr)`n{`n    free(addr);`n}" "FORCE_INLINE void _mm_free(void *addr)`n{`n#if defined(_WIN32)`n    _aligned_free(addr);`n#else`n    free(addr);`n#endif`n}"
+          Replace-Exact $neonHeader "FORCE_INLINE void *_mm_malloc(size_t size, size_t align)`n{`n    void *ptr;" "FORCE_INLINE void *_mm_malloc(size_t size, size_t align)`n{`n#if defined(_WIN32)`n    return _aligned_malloc(size, align < sizeof(void *) ? sizeof(void *) : align);`n#else`n    void *ptr;"
+          Replace-Exact $neonHeader "    if (!posix_memalign(&ptr, align, size))`n        return ptr;`n    return NULL;`n}" "    if (!posix_memalign(&ptr, align, size))`n        return ptr;`n    return NULL;`n#endif`n}"
+          foreach ($name in 'vint4_sse2.h','vfloat4_sse2.h') {
+            Replace-Exact "$root/$name" 'bsf(movemask(' 'bsf((unsigned)movemask('
+          }
+          Replace-Exact "$tbb/include/tbb/task.h" 'enum kind_type {' 'enum kind_type : int {'
+          Replace-Exact 'openpgl-0.5.0/openpgl/field/Field.h' 'm_regionStorageContainer.emplace_back();' 'm_regionStorageContainer.grow_by(1);'
           $file = 'openpgl-0.5.0/openpgl/CMakeLists.txt'
           $source = Get-Content $file -Raw
           $needle = 'if(WIN32)'
