@@ -124,7 +124,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: blender36-remaining-sdk-candidate-inventory
-          run-id: 48799821481
+          run-id: 48803768481
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bl36-sdk-candidates
       - name: Compile Blender application objects on native Windows ARM64
@@ -167,7 +167,7 @@ jobs:
           if ((Get-FileHash -LiteralPath openxr.tar.gz -Algorithm MD5).Hash -ne 'a2623ebab3d0b340bc16311b14f02075') { throw 'OpenXR source differs from Blender 3.6.23 pin' }
           Run tar.exe @('-xf','openxr.tar.gz')
           $newDeps = Join-Path $env:RUNNER_TEMP 'bl36-sdk-candidates'
-          $extraDirs = @('alembic','ffmpeg','haru','openal','opencollada','opensubdiv','potrace','sdl','usd')
+          $extraDirs = @('alembic','ffmpeg','haru','openal','opencollada','opensubdiv','potrace','sdl','usd','xml2')
           foreach ($name in $extraDirs) {
             Copy-Item -LiteralPath (Join-Path $newDeps $name) -Destination $sdk -Recurse
           }
