@@ -215,6 +215,11 @@ jobs:
                   '#      define __get_fpcr(__fpcr) __asm__ __volatile__("mrs %0,fpcr" : "=r"(__fpcr))\n'
                   '#      define __set_fpcr(__fpcr) __asm__ __volatile__("msr fpcr,%0" : : "ri"(__fpcr))\n'
                   '#    endif')
+          replace("profiling.cpp",
+                  '#include "util/profiling.h"',
+                  '#include <chrono>\n\n#include "util/profiling.h"')
+          replace("profiling.cpp", "uint64_t updates = 0;", "std::chrono::milliseconds::rep updates = 0;")
+          replace("profiling.cpp", "std::chrono::system_clock::now()", "std::chrono::steady_clock::now()")
           '@ | Set-Content patch-cycles-msvc.py -Encoding ascii
           Run $py @('patch-cycles-msvc.py')
           $renderRuntimeDirs = @("$sdk/openimageio/bin","$sdk/openexr/bin","$sdk/imath/bin","$sdk/tbb/bin","$sdk/boost/lib")
@@ -311,12 +316,12 @@ jobs:
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File check-inputs.ps1
           if errorlevel 1 exit /b 1
-          cmake --build build --target blender --parallel 3 > build.log 2>&1
+          cmake --build build --target blender --parallel 3 -- -k 14 > build.log 2>&1
           exit /b %ERRORLEVEL%
           "@ | Set-Content configure.cmd -Encoding ascii
           & cmd.exe /d /c configure.cmd
           $code = $LASTEXITCODE
-          if (Test-Path build.log) { Get-Content build.log -Tail 160 }
+          if (Test-Path build.log) { Get-Content build.log | Select-String 'FAILED:|fatal error|error [CL][0-9]|error LNK' | Select-Object -First 70; Get-Content build.log -Tail 55 }
           if ($code -ne 0) { throw "Native Blender compile diagnostic failed: $code" }
           if (!(Test-Path build/bin/blender.exe -PathType Leaf)) { throw 'Expected diagnostic Blender executable missing after link' }
           Write-Output 'Blender link diagnostic finished with OSL requested; installer and runtime tests are still required.'
