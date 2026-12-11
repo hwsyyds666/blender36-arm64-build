@@ -443,7 +443,7 @@ jobs:
           "@ | Set-Content configure.cmd -Encoding ascii
           @'
           $ErrorActionPreference = 'Stop'
-          $targets = @('blender-launcher')
+          $targets = @('blender-launcher','locales')
           foreach ($target in 'BlendThumb','extern_draco') {
             if (Select-String -LiteralPath ninja-targets.txt -Pattern "^${target}: " -Quiet) { $targets += $target }
           }
@@ -525,6 +525,14 @@ jobs:
         with:
           name: diagnostics-staged-payload-not-an-installer
           path: ${{ runner.temp }}/blender36-app/install/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Retain native MaterialX install tree to avoid rebuilding it
+        if: ${{ failure() && steps.native-compile.conclusion == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diagnostics-materialx-1.38.6-native-with-cp310
+          path: ${{ runner.temp }}/blender36-app/sdk/materialx/
           if-no-files-found: error
           retention-days: 3
       - name: Preserve configure diagnostics if present
