@@ -86,7 +86,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cd boost_1_80_0
           if errorlevel 1 exit /b 1
-          call bootstrap.bat msvc
+          call bootstrap.bat vc143
           if errorlevel 1 exit /b 1
           b2.exe --debug-configuration -q -j4 --ignore-site-config --user-config="$work/build.jam" toolset=msvc-14.3 architecture=arm address-model=64 runtime-link=shared variant=release link=shared threading=multi --layout=versioned --with-filesystem --with-locale --with-thread --with-regex --with-system --with-date_time --with-wave --with-atomic --with-serialization --with-program_options --with-iostreams --with-python -sNO_BZIP2=1 -sNO_LZMA=1 -sNO_ZSTD=1 --prefix="$out" install
           if errorlevel 1 exit /b 1
