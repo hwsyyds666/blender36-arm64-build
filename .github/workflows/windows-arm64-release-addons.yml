@@ -1,0 +1,56 @@
+name: Recover official Blender 3.6.23 release addons
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-release-addons.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  addons:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Download and verify official source archive and extract bundled addons only
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'bl36-official-release-addons'
+          $out = Join-Path $work 'output'
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          $base = 'https://download.blender.org/source/blender-3.6.23.tar.xz'
+          Run curl.exe @('-fLSs','--retry','2','-o','blender.tar.xz',$base)
+          Run curl.exe @('-fLSs','--retry','2','-o','blender.md5sum',"$base.md5sum")
+          $line = Get-Content blender.md5sum -Raw
+          if ($line -notmatch '(?m)^([a-f0-9]{32})\s+\*?blender-3\.6\.23\.tar\.xz\s*$') { throw 'Invalid official archive checksum record' }
+          $want = $Matches[1]
+          if ((Get-FileHash blender.tar.xz -Algorithm MD5).Hash -ne $want) { throw 'Official source archive checksum mismatch' }
+          $sha256 = (Get-FileHash blender.tar.xz -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "Official Blender source verified; SHA256=$sha256"
+          $list = @(Run tar.exe @('-tf','blender.tar.xz'))
+          $roots = @($list | Where-Object { $_ -match '^[^/]+/scripts/addons/' } | ForEach-Object { ($_ -split '/')[0] } | Sort-Object -Unique)
+          if ($roots.Count -ne 1) { throw "Cannot locate one official addon root: $roots" }
+          Run tar.exe @('-xf','blender.tar.xz',"$($roots[0])/scripts/addons")
+          $dest = Join-Path $out 'addons'
+          Move-Item "$($roots[0])/scripts/addons" $dest
+          $files = @(Get-ChildItem $dest -Recurse -File)
+          if ($files.Count -lt 200 -or !(Test-Path "$dest/io_scene_fbx/__init__.py")) { throw 'Official bundled addon tree incomplete' }
+          foreach ($f in $files) {
+            if ($f.Extension -in '.exe','.dll','.pyd','.msi') { throw "Unexpected native file in addon archive: $($f.Name)" }
+          }
+          [ordered]@{ source=$base; official_md5=$want; archive_sha256=$sha256; addon_files=$files.Count } | ConvertTo-Json | Set-Content "$out/source-provenance.json" -Encoding UTF8
+          Write-Output "$($files.Count) official addon files verified; includes FBX."
+      - name: Upload official addon source
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-official-release-addons
+          path: ${{ runner.temp }}/bl36-official-release-addons/output
+          if-no-files-found: error
+          retention-days: 7
