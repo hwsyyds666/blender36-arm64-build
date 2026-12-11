@@ -156,6 +156,7 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bl36-official-addons
       - name: Compile Blender application objects on native Windows ARM64
+        id: native-compile
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Wrong runner: $env:RUNNER_ARCH" }
@@ -197,6 +198,16 @@ jobs:
           Run curl.exe @('-fLSs','--retry','3','-o','openxr.tar.gz','https://codeload.github.com/KhronosGroup/OpenXR-SDK/tar.gz/refs/tags/release-1.0.22')
           if ((Get-FileHash -LiteralPath openxr.tar.gz -Algorithm MD5).Hash -ne 'a2623ebab3d0b340bc16311b14f02075') { throw 'OpenXR source differs from Blender 3.6.23 pin' }
           Run tar.exe @('-xf','openxr.tar.gz')
+          Run curl.exe @('-fLSs','--retry','3','-o','materialx.tar.gz','https://codeload.github.com/AcademySoftwareFoundation/MaterialX/tar.gz/refs/tags/v1.38.6')
+          if ((Get-FileHash -LiteralPath materialx.tar.gz -Algorithm MD5).Hash -ne 'd49c9fdef34b5702fc60058d3e1864f2') { throw 'MaterialX source differs from Blender 3.6.23 pin' }
+          Run curl.exe @('-fLSs','--retry','3','-o','pybind11.tar.gz','https://codeload.github.com/pybind/pybind11/tar.gz/refs/tags/v2.10.1')
+          if ((Get-FileHash -LiteralPath pybind11.tar.gz -Algorithm MD5).Hash -ne 'ce07bfd5089245da7807b3faf6cbc878') { throw 'pybind11 source differs from Blender 3.6.23 pin' }
+          Run tar.exe @('-xf','materialx.tar.gz')
+          Run tar.exe @('-xf','pybind11.tar.gz')
+          Move-Item -LiteralPath pybind11-2.10.1 -Destination 'MaterialX-1.38.6/source/PyMaterialX/pinned-pybind11'
+          $pyMx = "$sdk/python/310"
+          if (!(Test-Path "$pyMx/libs/python310.lib" -PathType Leaf) -or !(Test-Path "$pyMx/include/Python.h" -PathType Leaf)) { throw 'Native Python 3.10 dev files required to build MaterialX' }
+          $mxRoot = "$sdk/materialx"
           @'
           from pathlib import Path
 
@@ -346,6 +357,21 @@ jobs:
           $content.Replace('${LIBDIR}/gmp/lib/libgmp-10.dll',$coreDll).Replace('${LIBDIR}/gmp/lib/libgmpxx.dll',$cppDll) | Set-Content -LiteralPath $creator -Encoding utf8
           $content = Get-Content -LiteralPath $creator -Raw
           $content.Replace('${LIBDIR}/fftw3/lib/libfftw3-3.dll','${LIBDIR}/fftw3/lib/fftw3.dll').Replace('${LIBDIR}/fftw3/lib/libfftw3f-3.dll','${LIBDIR}/fftw3/lib/fftw3f.dll') | Set-Content -LiteralPath $creator -Encoding utf8
+          # Include Boost's actual MSVC-qualified release DLL names in the side-by-side manifest.
+          $boostRuntime = @(
+            Get-ChildItem "$sdk/boost" -Recurse -File -Filter 'boost_*.dll' |
+              Where-Object { $_.Name -notmatch '-gd-' } | Sort-Object Name -Unique |
+              ForEach-Object { '  "' + $_.FullName.Replace('\','/') + '"' }
+          )
+          if (!$boostRuntime.Count) { throw 'Missing native release Boost runtime DLLs' }
+          @"
+
+          windows_install_shared_manifest(
+            FILES
+          $($boostRuntime -join "`n")
+            RELEASE
+          )
+          "@ | Add-Content -LiteralPath $creator -Encoding utf8
           $env:PATH = "$(Split-Path $coreDll -Parent);$(Split-Path $cppDll -Parent);$env:PATH"
           @'
           $m = @(Get-Content openxr-headers.txt | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
@@ -369,6 +395,16 @@ jobs:
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File check-openxr.ps1
           if errorlevel 1 exit /b 1
+          cmake -S MaterialX-1.38.6 -B materialx-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$mxRoot" -DMATERIALX_BUILD_PYTHON=ON -DMATERIALX_BUILD_RENDER=ON -DMATERIALX_INSTALL_PYTHON=OFF -DMATERIALX_BUILD_SHARED_LIBS=ON -DMATERIALX_BUILD_TESTS=OFF -DMATERIALX_PYTHON_LTO=OFF -DMATERIALX_PYTHON_VERSION=3.10 -DMATERIALX_PYTHON_EXECUTABLE="$py" -DPYTHON_EXECUTABLE="$py" -DPYTHON_LIBRARY="$pyMx/libs/python310.lib" -DPYTHON_INCLUDE_DIR="$pyMx/include" -DMATERIALX_PYTHON_PYBIND11_DIR="$work/MaterialX-1.38.6/source/PyMaterialX/pinned-pybind11"
+          if errorlevel 1 exit /b 1
+          cmake --build materialx-build --target install --parallel 3
+          if errorlevel 1 exit /b 1
+          mkdir "$mxRoot/python/Release"
+          if errorlevel 1 exit /b 1
+          move "$mxRoot/python/MaterialX" "$mxRoot/python/Release/MaterialX"
+          if errorlevel 1 exit /b 1
+          if not exist "$mxRoot/bin/MaterialXCore.dll" exit /b 1
+          if not exist "$mxRoot/python/Release/MaterialX/__init__.py" exit /b 1
           cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=ON "-DCMAKE_C_FLAGS=/wd5287" -DCYCLES_OSL="$sdk/osl" -DLLVM_ROOT_DIR="$sdk/llvm" -DBLENDER_ARM64_OIDN22=ON -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
           if errorlevel 1 exit /b 1
           ninja -C build -t inputs blender > linked-inputs.txt
@@ -384,6 +420,7 @@ jobs:
           if (!(Test-Path build/bin/blender.exe -PathType Leaf)) { throw 'Expected diagnostic Blender executable missing after link' }
           Write-Output 'Blender link diagnostic finished with OSL requested; installer and runtime tests are still required.'
       - name: Install and verify the staged Blender release
+        id: release-stage
         run: |
           $ErrorActionPreference = 'Stop'
           $work = Join-Path $env:RUNNER_TEMP 'blender36-app'
@@ -397,6 +434,7 @@ jobs:
           $app = @(Get-ChildItem $candidate -Recurse -File -Filter blender.exe)
           if ($app.Count -ne 1) { throw "Expected one staged blender.exe, got $($app.Count)" }
           $staged = $app[0].Directory.FullName
+          'stage_created=true' >> $env:GITHUB_OUTPUT
           $py = Join-Path $env:RUNNER_TEMP 'blender36-inputs/python/python.exe'
           $guard = Join-Path $work 'verify_arm64.py'
           Run $py @($guard,$staged)
@@ -434,6 +472,24 @@ jobs:
             ${{ runner.temp }}/blender36-app/sdk-package-versions.txt
           if-no-files-found: error
           retention-days: 14
+      - name: Retain linked native executable for debugging only on verification failure
+        if: ${{ failure() && steps.native-compile.conclusion == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diagnostics-native-linked-executable-not-an-installer
+          path: |
+            ${{ runner.temp }}/blender36-app/build/bin/blender.exe
+            ${{ runner.temp }}/blender36-app/build/bin/*.manifest
+          if-no-files-found: error
+          retention-days: 3
+      - name: Retain staged payload for debugging only on verification failure
+        if: ${{ failure() && steps.release-stage.outputs.stage_created == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diagnostics-staged-payload-not-an-installer
+          path: ${{ runner.temp }}/blender36-app/install/
+          if-no-files-found: error
+          retention-days: 3
       - name: Preserve configure diagnostics if present
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
