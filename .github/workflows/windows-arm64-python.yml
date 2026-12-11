@@ -118,12 +118,19 @@ jobs:
               Write-Output "Omitted pip's foreign launcher template: $($file.Name)"
               continue
             }
-            if ($arch -ne 0xaa64) { throw ('Non-ARM64 payload: {0} / 0x{1:X4}' -f $file.Name,$arch) }
+            if ($arch -in @(0x014c,0x8664,0x01c4) -and $file.DirectoryName -match '[\\/]site-packages[\\/]setuptools$' -and $file.Name -match '^(cli|gui)(-(32|64|arm))?\.exe$') {
+              Remove-Item -LiteralPath $file.FullName
+              Write-Output "Omitted setuptools foreign launcher template: $($file.Name)"
+              continue
+            }
+            if ($arch -ne 0xaa64) { throw ('Non-ARM64 payload: {0} / 0x{1:X4}' -f $file.FullName,$arch) }
           }
           & .\python.exe -c 'import ssl, ctypes, sqlite3, zlib, bz2, lzma'
           if ($LASTEXITCODE -ne 0) { throw 'Packaged CPython failed required imports' }
           & .\python.exe -c 'import struct; from pip._vendor.distlib.scripts import ScriptMaker; maker = ScriptMaker(None, None); launchers = [maker._get_launcher(k) for k in ("t","w")]; assert all(struct.unpack_from("<H", b, struct.unpack_from("<I", b, 60)[0]+4)[0] == 0xAA64 for b in launchers); print("Both pip launcher templates are native ARM64")'
           if ($LASTEXITCODE -ne 0) { throw 'Packaged pip cannot build native ARM64 launchers' }
+          & .\python.exe -c 'import pathlib, struct, setuptools; p = pathlib.Path(setuptools.__file__).parent; launchers = [(p / (name + "-arm64.exe")).read_bytes() for name in ("cli","gui")]; assert all(struct.unpack_from("<H", b, struct.unpack_from("<I", b, 60)[0]+4)[0] == 0xAA64 for b in launchers); print("Setuptools CLI and GUI launcher templates are native ARM64")'
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged setuptools is missing working ARM64 launcher templates' }
           $passed = @($native | Where-Object { Test-Path $_.FullName -PathType Leaf }).Count
           Write-Output "Validated CPython dependency: $passed ARM64 PE files"
       - name: Save verified dependency only, not a Blender installer
