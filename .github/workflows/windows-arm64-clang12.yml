@@ -1,0 +1,77 @@
+name: Build Clang 12 for Blender OSL on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-clang12.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  clang12:
+    runs-on: windows-11-arm
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve verified standalone LLVM 12
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-llvm12-windows-arm64-release
+          run-id: 48785229882
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-clang-llvm
+      - name: Build original LLVM 12 Clang frontend and check the OSL-needed libraries
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unexpected runner: $env:RUNNER_ARCH" }
+          $work = (Join-Path $env:RUNNER_TEMP 'bl36-clang12').Replace('\','/')
+          $llvm = (Join-Path $env:RUNNER_TEMP 'bl36-clang-llvm').Replace('\','/')
+          $out = (Join-Path $env:RUNNER_TEMP 'bl36-clang12-sdk').Replace('\','/')
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          foreach ($f in 'bin/llvm-config.exe','bin/llvm-tblgen.exe','lib/cmake/llvm/LLVMConfig.cmake') {
+            if (!(Test-Path "$llvm/$f" -PathType Leaf)) { throw "Verified LLVM SDK lacks Clang build prerequisite: $f" }
+          }
+          Run curl.exe @('-fLSs','--retry','3','-o','llvm.tar.xz','https://github.com/llvm/llvm-project/releases/download/llvmorg-12.0.0/llvm-project-12.0.0.src.tar.xz')
+          if ((Get-FileHash -LiteralPath llvm.tar.xz -Algorithm SHA256).Hash -ne '9ed1688943a4402d7c904cc4515798cdb20080066efa010fe7e1f2551b423628') { throw 'LLVM/Clang source checksum mismatch' }
+          Run tar.exe @('-xf','llvm.tar.xz')
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Missing native ARM64 MSVC' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cmake -S llvm-project-12.0.0.src/clang -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$out" -DLLVM_DIR="$llvm/lib/cmake/llvm" -DLLVM_CONFIG="$llvm/bin/llvm-config.exe" -DLLVM_TABLEGEN_EXE="$llvm/bin/llvm-tblgen.exe" -DLLVM_MAIN_SRC_DIR="$work/llvm-project-12.0.0.src/llvm" -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF -DCLANG_ENABLE_ARCMT=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DLLVM_PARALLEL_LINK_JOBS=1 "-DCMAKE_CXX_FLAGS=/bigobj"
+          if errorlevel 1 exit /b 1
+          cmake --build build --target install --parallel 4
+          "@ | Set-Content build.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build.cmd')
+          $v = & "$out/bin/clang.exe" --version
+          $v | Write-Output
+          if ($LASTEXITCODE -ne 0 -or !($v -match 'clang version 12\.0\.0')) { throw 'Clang version execution failed' }
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          foreach ($name in 'Frontend','Driver','Serialization','Parse','Sema','Analysis','AST','Basic','Edit','Lex') {
+            $f = "$out/lib/clang$name.lib"
+            $h = & $dumpbin /headers $f
+            if ($LASTEXITCODE -ne 0) { throw "Missing/unreadable: $f" }
+            $m = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw "Not native ARM64: $f" }
+          }
+          Write-Output 'Native Clang 12 executable and ten required OSL frontend libraries verified.'
+      - name: Upload verified ARM64 Clang frontend SDK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-clang12-windows-arm64-release
+          path: ${{ runner.temp }}/bl36-clang12-sdk
+          if-no-files-found: error
+          retention-days: 7
