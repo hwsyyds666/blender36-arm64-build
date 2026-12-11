@@ -1,0 +1,611 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -505,7 +505,7 @@
+ mark_as_advanced(WITH_CYCLES_NATIVE_ONLY)
+ 
+ # NVIDIA CUDA & OptiX
+-if(NOT APPLE)
++if(NOT APPLE AND NOT (WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES ARM64))
+   option(WITH_CYCLES_DEVICE_CUDA       "Enable Cycles NVIDIA CUDA compute support" ON)
+   option(WITH_CYCLES_DEVICE_OPTIX      "Enable Cycles NVIDIA OptiX support" ON)
+   mark_as_advanced(WITH_CYCLES_DEVICE_CUDA)
+@@ -526,7 +526,7 @@
+ endif()
+ 
+ # AMD HIP
+-if(NOT APPLE)
++if(NOT APPLE AND NOT (WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES ARM64))
+   option(WITH_CYCLES_DEVICE_HIP        "Enable Cycles AMD HIP support" ON)
+   option(WITH_CYCLES_HIP_BINARIES      "Build Cycles AMD HIP binaries" OFF)
+   # Radeon VII (gfx906) not currently working with HIP SDK, so left out of the list.
+@@ -547,7 +547,7 @@
+ endif()
+ 
+ # oneAPI
+-if(NOT APPLE)
++if(NOT APPLE AND NOT (WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES ARM64))
+   option(WITH_CYCLES_DEVICE_ONEAPI "Enable Cycles oneAPI compute support" OFF)
+   option(WITH_CYCLES_ONEAPI_BINARIES "Enable Ahead-Of-Time compilation for Cycles oneAPI device" OFF)
+   option(WITH_CYCLES_ONEAPI_HOST_TASK_EXECUTION "Switch target of oneAPI implementation from SYCL devices to Host Task (single thread on CPU). This option is only for debugging purposes." OFF)
+@@ -1719,8 +1719,14 @@
+ # Make MSVC properly report the value of the __cplusplus preprocessor macro
+ # Available MSVC 15.7 (1914) and up, without this it reports 199711L regardless
+ # of the C++ standard chosen above.
++# In addition, for ARM64 devices, we need to tell MSVC to use the new preprocessor
++# This is because sse2neon requires it.
+ if(MSVC)
+   string(APPEND CMAKE_CXX_FLAGS " /Zc:__cplusplus")
++  if(CMAKE_SYSTEM_PROCESSOR MATCHES ARM64)
++    string(APPEND CMAKE_CXX_FLAGS " /Zc:preprocessor")
++    string(APPEND CMAKE_C_FLAGS " /Zc:preprocessor")
++  endif()
+ endif()
+ 
+ # Visual Studio has all standards it supports available by default
+--- a/build_files/cmake/config/blender_release.cmake
++++ b/build_files/cmake/config/blender_release.cmake
+@@ -79,12 +79,17 @@
+ if(NOT APPLE)
+   set(WITH_XR_OPENXR              ON  CACHE BOOL "" FORCE)
+ 
+-  set(WITH_CYCLES_DEVICE_OPTIX    ON  CACHE BOOL "" FORCE)
+-  set(WITH_CYCLES_CUDA_BINARIES   ON  CACHE BOOL "" FORCE)
+-  set(WITH_CYCLES_HIP_BINARIES    ON  CACHE BOOL "" FORCE)
+-  set(WITH_CYCLES_DEVICE_ONEAPI   ON  CACHE BOOL "" FORCE)
+-  set(WITH_CYCLES_ONEAPI_BINARIES ON  CACHE BOOL "" FORCE)
++  # Can't use CMAKE_SYSTEM_PROCESSOR here as it's not set yet,
++  # so fall back to checking the env for vcvarsall's VSCMD_ARG_TGT_ARCH
++  if(NOT (WIN32 AND "$ENV{VSCMD_ARG_TGT_ARCH}" STREQUAL "arm64"))
++    set(WITH_CYCLES_DEVICE_OPTIX    ON  CACHE BOOL "" FORCE)
++    set(WITH_CYCLES_CUDA_BINARIES   ON  CACHE BOOL "" FORCE)
++    set(WITH_CYCLES_HIP_BINARIES    ON  CACHE BOOL "" FORCE)
++    set(WITH_CYCLES_DEVICE_ONEAPI   ON  CACHE BOOL "" FORCE)
++    set(WITH_CYCLES_ONEAPI_BINARIES ON  CACHE BOOL "" FORCE)
++  endif()
+ endif()
+-if(WIN32)
+-  set(WITH_CYCLES_DEVICE_HIPRT    ON  CACHE BOOL "" FORCE)
++
++if(WIN32 AND NOT (WIN32 AND "$ENV{VSCMD_ARG_TGT_ARCH}" STREQUAL "arm64"))
++  set(WITH_CYCLES_DEVICE_HIPRT ON CACHE BOOL "" FORCE)
+ endif()
+--- a/build_files/cmake/platform/platform_win32.cmake
++++ b/build_files/cmake/platform/platform_win32.cmake
+@@ -255,7 +255,11 @@
+ string(APPEND CMAKE_STATIC_LINKER_FLAGS " /ignore:4221")
+ 
+ if(CMAKE_CL_64)
+-  string(PREPEND PLATFORM_LINKFLAGS "/MACHINE:X64 ")
++  if(CMAKE_SYSTEM_PROCESSOR MATCHES ARM64)
++    string(PREPEND PLATFORM_LINKFLAGS "/MACHINE:ARM64 ")
++  else()
++    string(PREPEND PLATFORM_LINKFLAGS "/MACHINE:X64 ")
++  endif()
+ else()
+   string(PREPEND PLATFORM_LINKFLAGS "/MACHINE:IX86 /LARGEADDRESSAWARE ")
+ endif()
+@@ -264,7 +268,11 @@
+   # Setup 64bit and 64bit windows systems
+   if(CMAKE_CL_64)
+     message(STATUS "64 bit compiler detected.")
+-    set(LIBDIR_BASE "windows_x64")
++    if(CMAKE_SYSTEM_PROCESSOR MATCHES ARM64)
++      set(LIBDIR_BASE "windows_arm64")
++    else()
++      set(LIBDIR_BASE "windows_x64")
++    endif()
+   else()
+     message(FATAL_ERROR "32 bit compiler detected, blender no longer provides pre-build libraries for 32 bit windows, please set the LIBDIR cmake variable to your own library folder")
+   endif()
+@@ -278,7 +286,12 @@
+ else()
+   message(STATUS "Using pre-compiled LIBDIR: ${LIBDIR}")
+ endif()
+-if(NOT EXISTS "${LIBDIR}/.git")
++if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64" AND LIBDIR_ARM64_EXPLICIT)
++  # The native SDK can be assembled from audited CPython and library build artifacts.
++  if(NOT EXISTS "${LIBDIR}/zlib/include/zlib.h")
++    message(FATAL_ERROR "The explicit ARM64 SDK has no zlib headers: ${LIBDIR}")
++  endif()
++elseif(NOT EXISTS "${LIBDIR}/.git")
+   message(FATAL_ERROR "\n\nWindows requires pre-compiled libs at: '${LIBDIR}'. Please run `make update` in the blender source folder to obtain them.")
+ endif()
+ 
+@@ -321,9 +334,13 @@
+ endif()
+ 
+ set(ZLIB_INCLUDE_DIRS ${LIBDIR}/zlib/include)
+-set(ZLIB_LIBRARIES ${LIBDIR}/zlib/lib/libz_st.lib)
++if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64" AND EXISTS "${LIBDIR}/zlib/lib/zlibstatic.lib")
++  set(ZLIB_LIBRARY "${LIBDIR}/zlib/lib/zlibstatic.lib")
++else()
++  set(ZLIB_LIBRARY "${LIBDIR}/zlib/lib/libz_st.lib")
++endif()
++set(ZLIB_LIBRARIES ${ZLIB_LIBRARY})
+ set(ZLIB_INCLUDE_DIR ${LIBDIR}/zlib/include)
+-set(ZLIB_LIBRARY ${LIBDIR}/zlib/lib/libz_st.lib)
+ set(ZLIB_DIR ${LIBDIR}/zlib)
+ 
+ windows_find_package(ZLIB) # we want to find before finding things that depend on it like png
+@@ -563,9 +580,15 @@
+   if(NOT BOOST_VERSION)
+     message(FATAL_ERROR "Unable to determine Boost version")
+   endif()
+-  set(BOOST_POSTFIX "vc142-mt-x64-${BOOST_VERSION}")
+-  set(BOOST_DEBUG_POSTFIX "vc142-mt-gyd-x64-${BOOST_VERSION}")
+-  set(BOOST_PREFIX "")
++  if(CMAKE_SYSTEM_PROCESSOR MATCHES ARM64)
++    set(BOOST_POSTFIX "vc143-mt-a64-${BOOST_VERSION}")
++    set(BOOST_DEBUG_POSTFIX "vc143-mt-gyd-a64-${BOOST_VERSION}")
++    set(BOOST_PREFIX "")
++  else()
++    set(BOOST_POSTFIX "vc142-mt-x64-${BOOST_VERSION}")
++    set(BOOST_DEBUG_POSTFIX "vc142-mt-gyd-x64-${BOOST_VERSION}")
++    set(BOOST_PREFIX "")
++  endif()
+ endif()
+ 
+ if(WITH_BOOST)
+@@ -575,19 +598,28 @@
+   if(WITH_INTERNATIONAL)
+     list(APPEND boost_extra_libs locale)
+   endif()
+-  set(Boost_USE_STATIC_RUNTIME ON) # prefix lib
++  if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64")
++    set(Boost_USE_STATIC_RUNTIME OFF)
++    set(Boost_USE_STATIC_LIBS OFF)
++    set(Boost_COMPILER "-vc143")
++    set(Boost_ARCHITECTURE "-a64")
++  else()
++    set(Boost_USE_STATIC_RUNTIME ON) # prefix lib
++    set(Boost_USE_STATIC_LIBS ON) # suffix -s
++  endif()
+   set(Boost_USE_MULTITHREADED ON) # suffix -mt
+-  set(Boost_USE_STATIC_LIBS ON) # suffix -s
+   if(WITH_WINDOWS_FIND_MODULES)
+     find_package(Boost COMPONENTS date_time filesystem thread regex system ${boost_extra_libs})
+   endif()
+   if(NOT Boost_FOUND)
+     warn_hardcoded_paths(BOOST)
+-    # This is file new in 3.4 if it does not exist, assume we are building against 3.3 libs
+-    set(BOOST_34_TRIGGER_FILE ${BOOST_LIBPATH}/${BOOST_PREFIX}boost_python310-${BOOST_DEBUG_POSTFIX}.lib)
+-    if(NOT EXISTS ${BOOST_34_TRIGGER_FILE})
+-      set(BOOST_DEBUG_POSTFIX "vc142-mt-gd-x64-${BOOST_VERSION}")
+-      set(BOOST_PREFIX "lib")
++    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64")
++      # Older x64 dependency bundles used the static Boost library naming scheme.
++      set(BOOST_34_TRIGGER_FILE ${BOOST_LIBPATH}/${BOOST_PREFIX}boost_python310-${BOOST_DEBUG_POSTFIX}.lib)
++      if(NOT EXISTS ${BOOST_34_TRIGGER_FILE})
++        set(BOOST_DEBUG_POSTFIX "vc142-mt-gd-x64-${BOOST_VERSION}")
++        set(BOOST_PREFIX "lib")
++      endif()
+     endif()
+     set(BOOST_LIBRARIES
+       optimized ${BOOST_LIBPATH}/${BOOST_PREFIX}boost_date_time-${BOOST_POSTFIX}.lib
+@@ -826,6 +858,15 @@
+   set(LIBSNDFILE_LIBRARIES ${LIBSNDFILE_LIBPATH}/libsndfile-1.lib)
+ endif()
+ 
++if(WITH_CPU_SIMD AND SUPPORT_NEON_BUILD)
++  windows_find_package(sse2neon)
++  if(NOT SSE2NEON_FOUND)
++    set(SSE2NEON_ROOT_DIR ${LIBDIR}/sse2neon)
++    set(SSE2NEON_INCLUDE_DIRS ${LIBDIR}/sse2neon)
++    set(SSE2NEON_FOUND True)
++  endif()
++endif()
++
+ if(WITH_CYCLES AND WITH_CYCLES_OSL)
+   set(CYCLES_OSL ${LIBDIR}/osl CACHE PATH "Path to OpenShadingLanguage installation")
+   set(OSL_SHADER_DIR ${CYCLES_OSL}/shaders)
+--- a/build_files/windows/check_libraries.cmd
++++ b/build_files/windows/check_libraries.cmd
+@@ -1,4 +1,8 @@
+-set BUILD_VS_LIBDIR=lib/windows_x64
++if "%BUILD_ARCH%" == "arm64" (
++	set BUILD_VS_LIBDIR=lib/windows_arm64
++) else (
++	set BUILD_VS_LIBDIR=lib/windows_x64
++)
+ 
+ if NOT "%verbose%" == "" (
+ 	echo Library Directory = "%BUILD_VS_LIBDIR%"
+--- a/build_files/windows/configure_msbuild.cmd
++++ b/build_files/windows/configure_msbuild.cmd
+@@ -17,6 +17,11 @@
+ 
+ if "%WITH_PYDEBUG%"=="1" (
+ 	set PYDEBUG_CMAKE_ARGS=-DWINDOWS_PYTHON_DEBUG=On
++)
++
++if "%BUILD_ARCH%"=="arm64" (
++	set MSBUILD_PLATFORM=arm64
++	set BUILD_PLATFORM_SELECT=-A ARM64
+ )
+ 
+ set BUILD_CMAKE_ARGS=%BUILD_CMAKE_ARGS% -G "Visual Studio %BUILD_VS_VER% %BUILD_VS_YEAR%%BUILD_GENERATOR_POST%" %BUILD_PLATFORM_SELECT% %TESTS_CMAKE_ARGS% %CLANG_CMAKE_ARGS% %ASAN_CMAKE_ARGS% %PYDEBUG_CMAKE_ARGS%
+--- a/build_files/windows/detect_architecture.cmd
++++ b/build_files/windows/detect_architecture.cmd
+@@ -5,12 +5,18 @@
+ 	) else if "%PROCESSOR_ARCHITEW6432%" == "AMD64" (
+ 		set WINDOWS_ARCH= Win64
+ 		set BUILD_ARCH=x64
++	) else if "%PROCESSOR_ARCHITECTURE%" == "ARM64" (
++		set WINDOWS_ARCH= arm64
++		set BUILD_ARCH=arm64
+ 	) else (
+ 		echo Error: 32 bit builds of blender are no longer supported.
+ 		goto ERR
+ 	)
+ ) else if "%BUILD_ARCH%"=="x64" (
+ 	set WINDOWS_ARCH= Win64
++) else if "%BUILD_ARCH%"=="arm64" (
++	set WINDOWS_ARCH= arm64
++	set BUILD_ARCH=arm64
+ )
+ :EOF
+ exit /b 0
+--- a/build_files/windows/find_dependencies.cmd
++++ b/build_files/windows/find_dependencies.cmd
+@@ -23,6 +23,24 @@
+ 	goto detect_python_done
+ )
+ 
++rem Additionally check for the ARM64 version
++set PYTHON=%BLENDER_DIR%\lib\windows_arm64\python\310\bin\python.exe
++if EXIST %PYTHON% (
++	goto detect_python_done
++)
++set PYTHON=%BLENDER_DIR%\lib\windows_arm64\python\311\bin\python.exe
++if EXIST %PYTHON% (
++	goto detect_python_done
++)
++set PYTHON=%BLENDER_DIR%\lib\windows_arm64\python\312\bin\python.exe
++if EXIST %PYTHON% (
++	goto detect_python_done
++)
++set PYTHON=%BLENDER_DIR%\lib\windows_arm64\python\39\bin\python.exe
++if EXIST %PYTHON% (
++	goto detect_python_done
++)
++
+ if NOT EXIST %PYTHON% (
+     if EXIST %BLENDER_DIR%\lib\windows_x64\ (
+       echo Warning: Python not found, there is likely an issue with the library folder
+--- a/build_files/windows/format.cmd
++++ b/build_files/windows/format.cmd
+@@ -1,5 +1,10 @@
+ if EXIST %BLENDER_DIR%\lib\windows_x64\llvm\bin\clang-format.exe (
+     set CF_PATH=lib\windows_x64\llvm\bin
++    goto detect_done
++)
++
++if EXIST %BLENDER_DIR%\lib\windows_arm64\llvm\bin\clang-format.exe (
++    set CF_PATH=lib\windows_arm64\llvm\bin
+     goto detect_done
+ )
+ 
+--- a/build_files/windows/parse_arguments.cmd
++++ b/build_files/windows/parse_arguments.cmd
+@@ -50,6 +50,8 @@
+ 		goto ERR
+ 	) else if "%1" == "x64" (
+ 		set BUILD_ARCH=x64
++	) else if "%1" == "arm64" (
++		set BUILD_ARCH=arm64
+ 	) else if "%1" == "2019" (
+ 		set BUILD_VS_YEAR=2019
+ 	) else if "%1" == "2019pre" (
+--- a/extern/cuew/include/cuew.h
++++ b/extern/cuew/include/cuew.h
+@@ -127,7 +127,7 @@
+ typedef uint64_t cuuint64_t;
+ #endif
+ 
+-#if defined(__x86_64) || defined(AMD64) || defined(_M_AMD64) || defined (__aarch64__) || defined(__ppc64__) || defined(__PPC64__)
++#if defined(__x86_64) || defined(AMD64) || defined(_M_AMD64) || defined (__aarch64__) || defined(_M_ARM64) || defined(__ppc64__) || defined(__PPC64__)
+ typedef unsigned long long CUdeviceptr;
+ #else
+ typedef unsigned int CUdeviceptr;
+--- a/extern/hipew/include/hipew.h
++++ b/extern/hipew/include/hipew.h
+@@ -86,7 +86,7 @@
+ typedef uint64_t hipuint64_t;
+ #endif
+ 
+-#if defined(__x86_64) || defined(AMD64) || defined(_M_AMD64) || defined (__aarch64__) || defined(__ppc64__) || defined(__PPC64__)
++#if defined(__x86_64) || defined(AMD64) || defined(_M_AMD64) || defined (__aarch64__) || defined(_M_ARM64) || defined(__ppc64__) || defined(__PPC64__)
+ typedef unsigned long long hipDeviceptr_t;
+ #else
+ typedef unsigned int hipDeviceptr_t;
+--- a/extern/lzo/README.blender
++++ b/extern/lzo/README.blender
+@@ -2,4 +2,4 @@
+ URL: http://www.oberhumer.com/opensource/lzo/
+ License: GPLv2+
+ Upstream version: 2.08
+-Local modifications: None
++Local modifications: Add #ifdef for Windows ARM64 (MSVC) platforms
+--- a/extern/lzo/minilzo/lzodefs.h
++++ b/extern/lzo/minilzo/lzodefs.h
+@@ -770,7 +770,7 @@
+ #elif (LZO_OS_DOS16 || LZO_OS_OS216 || LZO_OS_WIN16)
+ #  define LZO_ARCH_I086             1
+ #  define LZO_INFO_ARCH             "i086"
+-#elif defined(__aarch64__)
++#elif defined(__aarch64__) || defined(_M_ARM64)
+ #  define LZO_ARCH_ARM64            1
+ #  define LZO_INFO_ARCH             "arm64"
+ #elif defined(__alpha__) || defined(__alpha) || defined(_M_ALPHA)
+--- a/extern/lzo/minilzo/minilzo.c
++++ b/extern/lzo/minilzo/minilzo.c
+@@ -790,7 +790,7 @@
+ #elif (LZO_OS_DOS16 || LZO_OS_OS216 || LZO_OS_WIN16)
+ #  define LZO_ARCH_I086             1
+ #  define LZO_INFO_ARCH             "i086"
+-#elif defined(__aarch64__)
++#elif defined(__aarch64__) || defined(_M_ARM64)
+ #  define LZO_ARCH_ARM64            1
+ #  define LZO_INFO_ARCH             "arm64"
+ #elif defined(__alpha__) || defined(__alpha) || defined(_M_ALPHA)
+--- a/intern/ghost/intern/GHOST_WindowWin32.cc
++++ b/intern/ghost/intern/GHOST_WindowWin32.cc
+@@ -17,6 +17,10 @@
+ #include "GHOST_ContextWGL.hh"
+ #ifdef WITH_VULKAN_BACKEND
+ #  include "GHOST_ContextVK.hh"
++#endif
++
++#ifdef WIN32
++#  include "BLI_path_util.h"
+ #endif
+ 
+ #include <Dwmapi.h>
+@@ -129,6 +133,12 @@
+           "required.\n\nPlugging all monitors into your primary graphics card might resolve "
+           "this issue. Installing the latest driver for your graphics card could also help.";
+     }
++#if defined(_M_ARM64)
++    text =
++        "An OpenGL 3.3 or newer driver is required.\n\n"
++        "On compatible Windows on Arm devices, install or update the "
++        "OpenCL, OpenGL, and Vulkan Compatibility Pack from the Microsoft Store.";
++#endif
+     MessageBox(m_hWnd, text, title, MB_OK | MB_ICONERROR);
+     ::ReleaseDC(m_hWnd, m_hDC);
+     ::DestroyWindow(m_hWnd);
+--- a/intern/ghost/intern/GHOST_Wintab.hh
++++ b/intern/ghost/intern/GHOST_Wintab.hh
+@@ -26,13 +26,23 @@
+ #define PACKETMODE 0
+ #include <pktdef.h>
+ 
+-#define WINTAB_PRINTF(x, ...) \
+-  { \
+-    if (GHOST_Wintab::getDebug()) { \
+-      printf(x, __VA_ARGS__); \
++#if !defined(_MSVC_TRADITIONAL) || _MSVC_TRADITIONAL
++#  define WINTAB_PRINTF(x, ...) \
++    { \
++      if (GHOST_Wintab::getDebug()) { \
++        printf(x, __VA_ARGS__); \
++      } \
+     } \
+-  } \
+-  (void)0
++    (void)0
++#else
++#  define WINTAB_PRINTF(x, ...) \
++    { \
++      if (GHOST_Wintab::getDebug()) { \
++        printf(x, ##__VA_ARGS__); \
++      } \
++    } \
++    (void)0
++#endif
+ 
+ /* Typedefs for Wintab functions to allow dynamic loading. */
+ typedef UINT(API *GHOST_WIN32_WTInfo)(UINT, UINT, LPVOID);
+--- a/source/blender/blenlib/BLI_compiler_attrs.h
++++ b/source/blender/blenlib/BLI_compiler_attrs.h
+@@ -85,7 +85,7 @@
+ 
+ /* Alignment directive */
+ #ifdef _WIN64
+-#  define ALIGN_STRUCT __declspec(align(64))
++#  define BLI_ALIGN_STRUCT __declspec(align(64))
+ #else
+-#  define ALIGN_STRUCT
++#  define BLI_ALIGN_STRUCT
+ #endif
+--- a/source/blender/blenlib/BLI_simd.h
++++ b/source/blender/blenlib/BLI_simd.h
+@@ -8,7 +8,9 @@
+  * SIMD instruction support.
+  */
+ 
+-#if defined(__ARM_NEON) && defined(WITH_SSE2NEON)
++// TODO: Re-enable this once blenlib is converted to C++
++#if (defined(__ARM_NEON) /* || (defined(_M_ARM64) && defined(_MSC_VER))*/) && \
++    defined(WITH_SSE2NEON)
+ /* SSE/SSE2 emulation on ARM Neon. Match SSE precision. */
+ #  define SSE2NEON_PRECISE_MINMAX 1
+ #  define SSE2NEON_PRECISE_DIV 1
+--- a/source/blender/blenlib/intern/system.c
++++ b/source/blender/blenlib/intern/system.c
+@@ -121,6 +121,7 @@
+ 
+ char *BLI_cpu_brand_string(void)
+ {
++#if !defined(_M_ARM64)
+   char buf[49] = {0};
+   int result[4] = {0};
+   __cpuid(result, 0x80000000);
+@@ -132,11 +133,27 @@
+     /* TODO(sergey): Make it a bit more presentable by removing trademark. */
+     return brand;
+   }
++#else
++  // No CPUID on ARM64, so we pull from the registry (on Windows) instead
++  DWORD vendorIdentifierLength = 255;
++  char vendorIdentifier[255];
++  if (RegGetValueA(HKEY_LOCAL_MACHINE,
++                   "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
++                   "VendorIdentifier",
++                   RRF_RT_REG_SZ,
++                   NULL,
++                   &vendorIdentifier,
++                   &vendorIdentifierLength) == ERROR_SUCCESS)
++  {
++    return BLI_strdup(vendorIdentifier);
++  }
++#endif
+   return NULL;
+ }
+ 
+ int BLI_cpu_support_sse41(void)
+ {
++#if !defined(_M_ARM64)
+   int result[4], num;
+   __cpuid(result, 0);
+   num = result[0];
+@@ -145,6 +162,7 @@
+     __cpuid(result, 0x00000001);
+     return (result[2] & ((int)1 << 19)) != 0;
+   }
++#endif
+   return 0;
+ }
+ 
+--- a/source/blender/blenlib/intern/system_win32.c
++++ b/source/blender/blenlib/intern/system_win32.c
+@@ -142,15 +142,27 @@
+   symbolinfo->SizeOfStruct = sizeof(SYMBOL_INFO);
+ 
+   STACKFRAME frame = {0};
++  DWORD machineType = 0;
++#if defined(_M_AMD64)
+   frame.AddrPC.Offset = context->Rip;
+   frame.AddrPC.Mode = AddrModeFlat;
+   frame.AddrFrame.Offset = context->Rsp;
+   frame.AddrFrame.Mode = AddrModeFlat;
+   frame.AddrStack.Offset = context->Rsp;
+   frame.AddrStack.Mode = AddrModeFlat;
++  machineType = IMAGE_FILE_MACHINE_AMD64;
++#elif defined(_M_ARM64)
++  frame.AddrPC.Offset = context->Pc;
++  frame.AddrPC.Mode = AddrModeFlat;
++  frame.AddrFrame.Offset = context->Fp;
++  frame.AddrFrame.Mode = AddrModeFlat;
++  frame.AddrStack.Offset = context->Sp;
++  frame.AddrStack.Mode = AddrModeFlat;
++  machineType = IMAGE_FILE_MACHINE_ARM64;
++#endif
+ 
+   while (true) {
+-    if (StackWalk64(IMAGE_FILE_MACHINE_AMD64,
++    if (StackWalk64(machineType,
+                     GetCurrentProcess(),
+                     hThread,
+                     &frame,
+--- a/source/blender/blenlib/intern/threads.cc
++++ b/source/blender/blenlib/intern/threads.cc
+@@ -410,7 +410,13 @@
+ #elif defined(__APPLE__)
+   BLI_mutex_lock(spin);
+ #elif defined(_MSC_VER)
++#  if defined(_M_ARM64)
++  // InterlockedExchangeAcquire takes a long arg on MSVC ARM64
++  static_assert(sizeof(long) == sizeof(SpinLock));
++  while (InterlockedExchangeAcquire((volatile long *)spin, 1)) {
++#  else
+   while (InterlockedExchangeAcquire(spin, 1)) {
++#  endif
+     while (*spin) {
+       /* Spin-lock hint for processors with hyper-threading. */
+       YieldProcessor();
+--- a/source/blender/draw/intern/draw_manager.cc
++++ b/source/blender/draw/intern/draw_manager.cc
+@@ -41,7 +41,8 @@
+   acquired_textures.clear();
+   layer_attributes.clear();
+ 
+-#ifdef DEBUG
++/* Keep the debug memory pattern off on Windows ARM64 graphics drivers. */
++#if defined(DEBUG) && !defined(_M_ARM64)
+   /* Detect uninitialized data. */
+   memset(matrix_buf.current().data(),
+          0xF0,
+--- a/source/blender/gpu/opengl/gl_backend.cc
++++ b/source/blender/gpu/opengl/gl_backend.cc
+@@ -412,6 +412,15 @@
+   if (GPU_type_matches(GPU_DEVICE_ANY, GPU_OS_MAC, GPU_DRIVER_ANY)) {
+     GCaps.transform_feedback_support = false;
+   }
++#if defined(_WIN32) && defined(_M_ARM64)
++  /* On Windows ARM64, older Mesa translation layers can advertise unusable draw parameters. */
++  if (version && (strstr(version, "Mesa 20.") || strstr(version, "Mesa 21.") ||
++                  strstr(version, "Mesa 22.") || strstr(version, "Mesa 23.")))
++  {
++    GCaps.shader_draw_parameters_support = false;
++    GLContext::shader_draw_parameters_support = false;
++  }
++#endif
+ 
+   /* Some Intel drivers have issues with using mips as frame-buffer targets if
+    * GL_TEXTURE_MAX_LEVEL is higher than the target MIP.
+--- a/source/blender/io/usd/CMakeLists.txt
++++ b/source/blender/io/usd/CMakeLists.txt
+@@ -39,7 +39,12 @@
+   # Some USD library headers trigger the "unreferenced formal parameter"
+   # warning alert.
+   # Silence them by restore warn C4100 back to w4
+-  remove_cc_flag(/w34100)
++  remove_cc_flag("/w34100")
++  if(CMAKE_SYSTEM_PROCESSOR MATCHES ARM64)
++    # USD currently does not support the new preprocessor,
++    # and does not use sse2neon, so we can remove it here
++    remove_cc_flag("/Zc:preprocessor")
++  endif()
+ endif()
+ 
+ set(INC
+--- a/source/blender/modifiers/intern/MOD_simpledeform.cc
++++ b/source/blender/modifiers/intern/MOD_simpledeform.cc
+@@ -39,7 +39,7 @@
+ 
+ #define BEND_EPS 0.000001f
+ 
+-ALIGN_STRUCT struct DeformUserData {
++BLI_ALIGN_STRUCT struct DeformUserData {
+   bool invert_vgroup;
+   char mode;
+   char deform_axis;
+--- a/source/creator/CMakeLists.txt
++++ b/source/creator/CMakeLists.txt
+@@ -993,17 +993,17 @@
+     DEBUG
+   )
+ 
+-  # This will not exist for 3.4 and earlier lib folders
+-  # to ease the transition, support both 3.4 and 3.5 lib
+-  # folders.
+-  if(EXISTS ${LIBDIR}/openvdb/python/pyopenvdb_d.pyd)
+-    install(
+-      FILES ${LIBDIR}/openvdb/python/pyopenvdb_d.pyd
++  # Release-only dependency bundles do not include a debug Python module.
++  if(EXISTS "${LIBDIR}/openvdb/python/pyopenvdb_d.pyd")
++    install(
++      FILES "${LIBDIR}/openvdb/python/pyopenvdb_d.pyd"
+       DESTINATION ${TARGETDIR_VER}/python/lib/site-packages
+       CONFIGURATIONS Debug
+     )
+-    install(
+-      FILES ${LIBDIR}/openvdb/python/pyopenvdb.pyd
++  endif()
++  if(EXISTS "${LIBDIR}/openvdb/python/pyopenvdb.pyd")
++    install(
++      FILES "${LIBDIR}/openvdb/python/pyopenvdb.pyd"
+       DESTINATION ${TARGETDIR_VER}/python/lib/site-packages
+       CONFIGURATIONS Release;RelWithDebInfo;MinSizeRel
+     )
