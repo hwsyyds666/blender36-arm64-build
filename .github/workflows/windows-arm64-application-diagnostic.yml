@@ -120,6 +120,13 @@ jobs:
           run-id: 48789625263
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/blender36-inputs/openimagedenoise
+      - name: Retrieve architecture-verified dependency candidates (version and link still under test)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-remaining-sdk-candidate-inventory
+          run-id: 48799821481
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-sdk-candidates
       - name: Compile Blender application objects on native Windows ARM64
         run: |
           $ErrorActionPreference = 'Stop'
@@ -159,6 +166,28 @@ jobs:
           Run curl.exe @('-fLSs','--retry','3','-o','openxr.tar.gz','https://codeload.github.com/KhronosGroup/OpenXR-SDK/tar.gz/refs/tags/release-1.0.22')
           if ((Get-FileHash -LiteralPath openxr.tar.gz -Algorithm MD5).Hash -ne 'a2623ebab3d0b340bc16311b14f02075') { throw 'OpenXR source differs from Blender 3.6.23 pin' }
           Run tar.exe @('-xf','openxr.tar.gz')
+          $newDeps = Join-Path $env:RUNNER_TEMP 'bl36-sdk-candidates'
+          $extraDirs = @('alembic','ffmpeg','haru','openal','opencollada','opensubdiv','potrace','sdl','usd')
+          foreach ($name in $extraDirs) {
+            Copy-Item -LiteralPath (Join-Path $newDeps $name) -Destination $sdk -Recurse
+          }
+          Copy-Item -LiteralPath "$sdk/fftw3/lib/fftw3.lib" -Destination "$sdk/fftw3/lib/libfftw3-3.lib"
+          Copy-Item -LiteralPath "$sdk/fftw3/lib/fftw3f.lib" -Destination "$sdk/fftw3/lib/libfftw3f.lib"
+          Copy-Item -LiteralPath "$sdk/sndfile/lib/sndfile.lib" -Destination "$sdk/sndfile/lib/libsndfile-1.lib"
+          $sdkRuntime = @('fftw3','sndfile') + $extraDirs
+          $runtimeDirs = @($sdkRuntime | ForEach-Object { "$sdk/$_/bin"; "$sdk/$_/lib" })
+          $env:PATH = ($runtimeDirs -join ';') + ";$env:PATH"
+          $verFile = Join-Path $work 'sdk-package-versions.txt'
+          $verNames = 'version.h','version.hpp','SDL_version.h','pxr.h','config.h','hpdf_version.h','version_major.h'
+          $verPattern = '^\s*#\s*define\s+.*(?:VERSION|PXR_MAJOR|PXR_MINOR|PXR_PATCH).*(?<!\\)$'
+          foreach ($name in $extraDirs) {
+            "[$name]" | Add-Content $verFile
+            Get-ChildItem "$sdk/$name/include" -Recurse -File | Where-Object { $_.Name -in $verNames } | ForEach-Object {
+              "$(Resolve-Path $_.FullName -Relative)" | Add-Content $verFile
+              Select-String -LiteralPath $_.FullName -Pattern $verPattern | ForEach-Object Line | Add-Content $verFile
+            }
+          }
+          Get-Content $verFile
           $gmp = "$sdk/gmp"
           Get-ChildItem $gmp -Recurse -File | Where-Object { $_.Extension -in '.lib','.dll' } | ForEach-Object FullName
           $coreLib = "$gmp/lib/gmp.dll.lib"
@@ -194,6 +223,8 @@ jobs:
           $content = Get-Content -LiteralPath $creator -Raw
           if (!$content.Contains('/libgmp-10.dll') -or !$content.Contains('/libgmpxx.dll')) { throw 'Expected GMP install names absent' }
           $content.Replace('${LIBDIR}/gmp/lib/libgmp-10.dll',$coreDll).Replace('${LIBDIR}/gmp/lib/libgmpxx.dll',$cppDll) | Set-Content -LiteralPath $creator -Encoding utf8
+          $content = Get-Content -LiteralPath $creator -Raw
+          $content.Replace('${LIBDIR}/fftw3/lib/libfftw3-3.dll','${LIBDIR}/fftw3/lib/fftw3.dll').Replace('${LIBDIR}/fftw3/lib/libfftw3f-3.dll','${LIBDIR}/fftw3/lib/fftw3f.dll') | Set-Content -LiteralPath $creator -Encoding utf8
           $env:PATH = "$(Split-Path $coreDll -Parent);$(Split-Path $cppDll -Parent);$env:PATH"
           @'
           $m = @(Get-Content openxr-headers.txt | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
@@ -238,6 +269,7 @@ jobs:
         with:
           name: blender36-arm64-compile-logs-only
           path: |
+            ${{ runner.temp }}/blender36-app/sdk-package-versions.txt
             ${{ runner.temp }}/blender36-app/missing-sdk-inputs.txt
             ${{ runner.temp }}/blender36-app/linked-inputs.txt
             ${{ runner.temp }}/blender36-app/build.log
