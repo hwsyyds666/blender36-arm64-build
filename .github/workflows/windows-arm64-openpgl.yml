@@ -1,0 +1,120 @@
+name: Build Blender 3.6 OpenPGL on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-openpgl.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  openpgl:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve verified native TBB
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-tbb-windows-arm64-release
+          run-id: 48776399402
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender-openpgl-tbb
+      - name: Compile and exercise Blender 3.6 OpenPGL 0.5.0 on NEON
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unsupported runner: $env:RUNNER_ARCH" }
+          $work = Join-Path $env:RUNNER_TEMP 'openpgl-work'
+          $out = (Join-Path $env:RUNNER_TEMP 'blender36-openpgl-arm64').Replace('\','/')
+          $tbb = (Join-Path $env:RUNNER_TEMP 'blender-openpgl-tbb').Replace('\','/')
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          Run curl.exe @('-fLSs','--retry','2','-o','openpgl.tar.gz','https://codeload.github.com/OpenPathGuidingLibrary/openpgl/tar.gz/refs/tags/v0.5.0')
+          if ((Get-FileHash -LiteralPath openpgl.tar.gz -Algorithm SHA256).Hash -ne '1ec806d434d45e43e098f82ee9be0cb74928343898c57490b34ff80584e9805a') { throw 'OpenPGL checksum mismatch' }
+          Run tar.exe @('-xf','openpgl.tar.gz')
+          $file = 'openpgl-0.5.0/openpgl/CMakeLists.txt'
+          $source = Get-Content $file -Raw
+          $needle = 'if(WIN32)'
+          $first = $source.IndexOf($needle)
+          if ($first -lt 0) { throw 'Expected OpenPGL Win32 compiler branch not found' }
+          $neonOptions = @'
+          if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND OPENPGL_ISA_NEON)
+            set_source_files_properties(api/deviceCPU4.cpp PROPERTIES COMPILE_FLAGS "/D__SSE4_2__ /D__SSE4_1__")
+          endif()
+          if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND OPENPGL_ISA_NEON2X)
+            set_source_files_properties(api/deviceCPU8.cpp PROPERTIES COMPILE_FLAGS "/D__AVX2__ /D__AVX__ /D__SSE4_2__ /D__SSE4_1__ /D__BMI__ /D__BMI2__ /D__LZCNT__")
+          endif()
+          '@
+          $source.Insert($first,$neonOptions + [Environment]::NewLine) | Set-Content $file -NoNewline
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          $clang = (Get-Command clang-cl.exe -ErrorAction SilentlyContinue).Source
+          if (!$clang) {
+            $clang = @("$vs/VC/Tools/Llvm/ARM64/bin/clang-cl.exe","$vs/VC/Tools/Llvm/x64/bin/clang-cl.exe",
+                       "$env:ProgramFiles/LLVM/bin/clang-cl.exe") | Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
+          }
+          if (!$clang) { throw 'clang-cl unavailable on the Windows ARM64 runner' }
+          $clang = $clang.Replace('\','/')
+          @'
+          #include <openpgl/openpgl.h>
+          #include <openpgl/version.h>
+          #include <cstdio>
+          #include <cstring>
+          #include <initializer_list>
+          #if !defined(_M_ARM64) || defined(_M_ARM64EC)
+          #error Native ARM64 required
+          #endif
+          int main() {
+            if (std::strcmp(OPENPGL_VERSION, "0.5.0")) return 1;
+            for (auto type : {PGL_DEVICE_TYPE_CPU_4, PGL_DEVICE_TYPE_CPU_8}) {
+              PGLDevice device = pglNewDevice(type);
+              if (!device) return 2;
+              PGLFieldArguments args{};
+              pglFieldArgumentsSetDefaults(args, PGL_SPATIAL_STRUCTURE_KDTREE, PGL_DIRECTIONAL_DISTRIBUTION_PARALLAX_AWARE_VMM);
+              PGLField field = pglDeviceNewField(device,args);
+              if (!field) return 3;
+              bool ok = pglFieldValidate(field);
+              pglReleaseField(field);
+              pglReleaseDevice(device);
+              if (!ok) return 4;
+            }
+            std::puts("OpenPGL 0.5.0 ARM64 NEON and double-pumped NEON fields passed.");
+            return 0;
+          }
+          '@ | Set-Content probe.cpp -Encoding ascii
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cmake -S openpgl-0.5.0 -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_C_COMPILER="$clang" -DCMAKE_CXX_COMPILER="$clang" -DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc -DCMAKE_INSTALL_PREFIX="$out" -DOPENPGL_TBB_ROOT="$tbb" -DTBB_DIR="$tbb/lib/cmake/tbb" -DOPENPGL_BUILD_STATIC=ON -DOPENPGL_BUILD_TOOLS=OFF -DOPENPGL_ISA_NEON=ON -DOPENPGL_ISA_NEON2X=ON -DOPENPGL_ISA_SSE4=OFF -DOPENPGL_ISA_AVX2=OFF -DOPENPGL_ISA_AVX512=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build --target install --parallel 4
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /MD /I "$out/include" probe.cpp /link "$out/lib/openpgl.lib" "$tbb/lib/tbb.lib"
+          "@ | Set-Content build.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build.cmd')
+          $env:PATH = "$tbb/bin;$env:PATH"
+          Run (Join-Path $work 'probe.exe') @()
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          $h = & $dumpbin /headers "$out/lib/openpgl.lib"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot parse OpenPGL archive' }
+          $m = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+          if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw "OpenPGL archive has non-ARM64 objects ($m)" }
+          Write-Output "Verified $($m.Count) native ARM64 OpenPGL object files."
+      - name: Upload verified OpenPGL package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-openpgl-windows-arm64-release
+          path: ${{ runner.temp }}/blender36-openpgl-arm64
+          if-no-files-found: error
+          retention-days: 7
