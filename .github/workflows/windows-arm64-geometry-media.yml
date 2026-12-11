@@ -36,7 +36,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
           }
           $commit = '022bb29c2a1a59c5e63284c0292d07007bbd10e4'
-          $dirs = @('embree','fftw3','openjpeg','pugixml','sndfile')
+          $dirs = @('embree','openjpeg','pugixml','sndfile')
           $include = ($dirs | ForEach-Object { "$_/**" }) -join ','
           Run git @('init','source')
           Push-Location source
@@ -58,7 +58,6 @@ jobs:
           #include <cmath>
           #include <cstring>
           #include <embree4/rtcore.h>
-          #include <fftw3.h>
           #include <openjpeg.h>
           #include <pugixml.hpp>
           #include <sndfile.h>
@@ -77,13 +76,6 @@ jobs:
             if (rtcGetDeviceError(d) != RTC_ERROR_NONE) return 3;
             rtcReleaseScene(s);
             rtcReleaseDevice(d);
-            if (std::strncmp(fftw_version, "fftw-3.3.10", 11) != 0) return 4;
-            fftw_complex input[4] = {{1,0},{1,0},{1,0},{1,0}}, output[4] = {};
-            fftw_plan p = fftw_plan_dft_1d(4, input, output, FFTW_FORWARD, FFTW_ESTIMATE);
-            if (!p) return 5;
-            fftw_execute(p);
-            fftw_destroy_plan(p);
-            if (std::abs(output[0][0] - 4.0) > 1e-9 || std::abs(output[1][0]) > 1e-9) return 6;
             if (std::strcmp(opj_version(), "2.5.0") != 0) return 7;
             opj_codec_t *decoder = opj_create_decompress(OPJ_CODEC_J2K);
             if (!decoder) return 8;
@@ -105,7 +97,7 @@ jobs:
             if (!file) return 13;
             sample = 0;
             if (sf_read_short(file, &sample, 1) != 1 || sf_close(file) != 0 || sample != 1234) return 14;
-            std::printf("Embree 4.1, FFTW 3.3.10, OpenJPEG 2.5, pugixml 1.10 and libsndfile 1.2.2 APIs passed.\n");
+            std::printf("Embree 4.1, OpenJPEG 2.5, pugixml 1.10 and libsndfile 1.2.2 APIs passed.\n");
             return 0;
           }
           '@ | Set-Content probe.cpp -Encoding ascii
@@ -119,21 +111,21 @@ jobs:
           if errorlevel 1 exit /b 1
           where.exe dumpbin.exe > dumpbin-path.txt
           if errorlevel 1 exit /b 1
-          cl /nologo /O2 /EHsc /MD /DOPJ_STATIC /DFFTW_DLL /I "$out/embree/include" /I "$out/fftw3/include" /I "$out/openjpeg/include/openjpeg-2.5" /I "$out/pugixml/include" /I "$out/sndfile/include" probe.cpp /link "$out/embree/lib/embree4.lib" "$out/fftw3/lib/fftw3.lib" "$out/openjpeg/lib/openjp2.lib" "$out/pugixml/lib/pugixml.lib" "$out/sndfile/lib/sndfile.lib"
+          cl /nologo /O2 /EHsc /MD /DOPJ_STATIC /I "$out/embree/include" /I "$out/openjpeg/include/openjpeg-2.5" /I "$out/pugixml/include" /I "$out/sndfile/include" probe.cpp /link "$out/embree/lib/embree4.lib" "$out/openjpeg/lib/openjp2.lib" "$out/pugixml/lib/pugixml.lib" "$out/sndfile/lib/sndfile.lib"
           "@ | Set-Content verify-native.cmd -Encoding ascii
           Run cmd.exe @('/d','/c','verify-native.cmd')
-          $env:PATH = "$out\embree\bin;$out\fftw3\lib;$out\sndfile\lib;$tbb\bin;$env:PATH"
+          $env:PATH = "$out\embree\bin;$out\sndfile\lib;$tbb\bin;$env:PATH"
           Run (Join-Path $work 'probe.exe') @()
           $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
           $files = @(Get-ChildItem $out -Recurse -File | Where-Object { $_.Extension -in '.lib','.dll','.exe','.pyd' })
-          if ($files.Count -lt 10) { throw "Missing geometry and media files: $($files.Count)" }
+          if ($files.Count -lt 9) { throw "Missing geometry and media files: $($files.Count)" }
           foreach ($file in $files) {
             $h = & $dumpbin /headers $file.FullName
             if ($LASTEXITCODE -ne 0) { throw "Cannot read COFF header (check LFS): $($file.FullName)" }
             $m = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
             if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw "Not native ARM64: $($file.Name) ($m)" }
           }
-          Write-Output "Verified $($files.Count) ARM64 Blender geometry/media binaries and five library APIs."
+          Write-Output "Verified $($files.Count) ARM64 Blender geometry/media binaries and four library APIs."
           $commit | Set-Content (Join-Path $out 'blender-dependency-commit.txt') -Encoding ascii
       - name: Upload matching verified geometry and media libraries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
