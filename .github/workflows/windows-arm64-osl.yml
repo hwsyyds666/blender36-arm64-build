@@ -109,31 +109,31 @@ jobs:
           Run git @('apply','../osl.patch')
           $util = 'src/liboslexec/llvm_util.cpp'
           $original = Get-Content -LiteralPath $util -Raw
-          $edits = @(
-            @('    llvm::EngineBuilder engine_builder(', @'
-#if defined(_WIN32) && (defined(_M_ARM64) || defined(__aarch64__))
-    // The static LLVM SDK may have been configured from an x64 host.
-    // JIT shaders for the process ABI, not the default host triple.
-    module()->setTargetTriple("aarch64-pc-windows-msvc");
-    module()->setDataLayout("");
-#endif
-    llvm::EngineBuilder engine_builder(
-'@),
-            @('    if (!initCpuFeatures()) {', @'
-#if defined(_WIN32) && (defined(_M_ARM64) || defined(__aarch64__))
-    // This OSL release only lists x86 SIMD features. Keep the scalar
-    // CPU shading path and use the baseline AArch64 code generator.
-    m_target_isa = TargetISA::NONE;
-    return true;
-#endif
-    if (!initCpuFeatures()) {
-'@)
-          )
+          $engine = @'
+          #if defined(_WIN32) && (defined(_M_ARM64) || defined(__aarch64__))
+              // Compile shaders for the native process ABI rather than the default LLVM build host.
+              module()->setTargetTriple("aarch64-pc-windows-msvc");
+              module()->setDataLayout("");
+          #endif
+              llvm::EngineBuilder engine_builder(
+          '@
+          $featureProbe = @'
+          #if defined(_WIN32) && (defined(_M_ARM64) || defined(__aarch64__))
+              // The SIMD targets enumerated by this OSL release are x86-only.
+              m_target_isa = TargetISA::NONE;
+              return true;
+          #endif
+              if (!initCpuFeatures()) {
+          '@
+          $edits = @{
+            '    llvm::EngineBuilder engine_builder(' = $engine
+            '    if (!initCpuFeatures()) {' = $featureProbe
+          }
           $patched = $original
-          foreach ($edit in $edits) {
-            $count = [regex]::Matches($patched,[regex]::Escape($edit[0])).Count
-            if ($count -ne 1) { throw "Unrecognized pinned OSL source: $($edit[0]) ($count matches)" }
-            $patched = $patched.Replace($edit[0],$edit[1])
+          foreach ($needle in $edits.Keys) {
+            $count = [regex]::Matches($patched,[regex]::Escape($needle)).Count
+            if ($count -ne 1) { throw "Unrecognized pinned OSL source: $needle ($count matches)" }
+            $patched = $patched.Replace($needle,$edits[$needle])
           }
           Set-Content -LiteralPath $util -Value $patched -Encoding utf8
           Pop-Location
