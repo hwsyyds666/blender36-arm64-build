@@ -84,7 +84,7 @@ jobs:
           if errorlevel 1 exit /b 1
           copy /y "$pthreadSrc\libpthreadVC3.lib" "$out\pthreads\lib\pthreadVC3.lib"
           if errorlevel 1 exit /b 1
-          cmake -S c-blosc-1.21.1 -B build-blosc -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SYSTEM_PROCESSOR=ARM64 -DCMAKE_INSTALL_PREFIX="$out/blosc" -DZLIB_INCLUDE_DIR="$zlib/include" -DZLIB_LIBRARY="$zlib/lib/zlibstatic.lib" -DPREFER_EXTERNAL_ZLIB=ON -DBUILD_STATIC=ON -DBUILD_SHARED=ON -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF -DDEACTIVATE_SNAPPY=ON -DDEACTIVATE_SSE2=ON -DDEACTIVATE_AVX2=ON -DThreads_FOUND=1 -DPTHREAD_LIBS="$out/pthreads/lib/pthreadVC3.lib" -DPTHREAD_INCLUDE_DIR="$pthreadSrc"
+          cmake -S c-blosc-1.21.1 -B build-blosc -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SYSTEM_PROCESSOR=ARM64 -DCMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP=TRUE -DCMAKE_INSTALL_PREFIX="$out/blosc" -DZLIB_INCLUDE_DIR="$zlib/include" -DZLIB_LIBRARY="$zlib/lib/zlibstatic.lib" -DPREFER_EXTERNAL_ZLIB=ON -DBUILD_STATIC=ON -DBUILD_SHARED=ON -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF -DDEACTIVATE_SNAPPY=ON -DDEACTIVATE_SSE2=ON -DDEACTIVATE_AVX2=ON -DThreads_FOUND=1 -DPTHREAD_LIBS="$out/pthreads/lib/pthreadVC3.lib" -DPTHREAD_INCLUDE_DIR="$pthreadSrc"
           if errorlevel 1 exit /b 1
           cmake --build build-blosc --target install --parallel 4
           if errorlevel 1 exit /b 1
