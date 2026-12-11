@@ -1,0 +1,186 @@
+name: Compile Blender 3.6.23 ARM64 application diagnostic without OSL
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-application-diagnostic.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  configure:
+    runs-on: windows-11-arm
+    timeout-minutes: 340
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve verified python artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cpython-3.10.13-windows-arm64-release
+          run-id: 48771984919
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/python
+      - name: Retrieve verified image artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-image-deps-windows-arm64-release
+          run-id: 48775316101
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/image
+      - name: Retrieve verified tbb artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-tbb-windows-arm64-release
+          run-id: 48776399402
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/tbb
+      - name: Retrieve verified compression artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-blosc-pthreads-windows-arm64-release
+          run-id: 48778013155
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/compression
+      - name: Retrieve verified numpy artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-numpy-windows-arm64-release
+          run-id: 48778714693
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/numpy
+      - name: Retrieve verified boost artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-boost-windows-arm64-release
+          run-id: 48779305327
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/boost
+      - name: Retrieve verified foundation artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-foundation-windows-arm64-release
+          run-id: 48781142475
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/foundation
+      - name: Retrieve verified geometry artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-geometry-media-windows-arm64-release
+          run-id: 48782834373
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/geometry
+      - name: Retrieve verified fftw3 artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-fftw-windows-arm64-release
+          run-id: 48783493055
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/fftw3
+      - name: Retrieve verified openvdb artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openvdb-windows-arm64-release
+          run-id: 48780689952
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openvdb
+      - name: Retrieve verified text, image and GL support libraries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-text-math-windows-arm64-release
+          run-id: 48783664551
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/text_math
+      - name: Retrieve verified openpgl artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openpgl-windows-arm64-release
+          run-id: 48785130135
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openpgl
+      - name: Retrieve verified openimageio artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openimageio-windows-arm64-release
+          run-id: 48787619602
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openimageio
+      - name: Retrieve verified opencolorio artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-opencolorio-windows-arm64-release
+          run-id: 48789705333
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/opencolorio
+      - name: Retrieve verified openimagedenoise artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-oidn221-compatibility-candidate
+          run-id: 48789625263
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openimagedenoise
+      - name: Compile Blender application objects on native Windows ARM64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Wrong runner: $env:RUNNER_ARCH" }
+          $work = (Join-Path $env:RUNNER_TEMP 'blender36-app').Replace('\','/')
+          $inputs = Join-Path $env:RUNNER_TEMP 'blender36-inputs'
+          $sdk = (Join-Path $work 'sdk').Replace('\','/')
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          function Fetch([string]$uri,[string]$file,[string]$sha) {
+            Run curl.exe @('-fLSs','--retry','2','-o',$file,$uri)
+            if ($sha -and (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) { throw "Hash mismatch: $file" }
+          }
+          Fetch 'https://codeload.github.com/blender/blender/tar.gz/refs/tags/v3.6.23' 'blender.tar.gz' '41259492d8cbb6aa8e376b692b6820005be1f019df3315e98775a4d3fea65a72'
+          Fetch 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/3a3d34d706630b1e598d695a13e13fc1037289d7/patches/blender36-arm64-application.patch' 'arm64-app.patch' '1686883ac49d869511400d5b1afb0a4cb3186673e8963cd8d5973f3e672ffa1a'
+          $scripts = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/209d30a5b55670d3a49446e8b751f3f46bc364f0/tools'
+          Fetch "$scripts/assemble_verified_sdk.py" 'assemble_verified_sdk.py' ''
+          Fetch "$scripts/verify_arm64.py" 'verify_arm64.py' ''
+          Run tar.exe @('-xf','blender.tar.gz')
+          Push-Location blender-3.6.23
+          Run git @('apply','--check','../arm64-app.patch')
+          Run git @('apply','../arm64-app.patch')
+          Pop-Location
+          Fetch 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/065b3017a0732d1f213f11c6fe2fdab136325143/tools/fetch_release_assets.ps1' 'fetch_release_assets.ps1' ''
+          & ./fetch_release_assets.ps1 -BlenderSource blender-3.6.23
+          $py = Join-Path $inputs 'python/python.exe'
+          Run $py @('assemble_verified_sdk.py',$inputs,$sdk,'--render-deps')
+          if (!(Test-Path (Join-Path $sdk 'sdk-pe-manifest.json') -PathType Leaf)) { throw 'No SDK manifest emitted' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          if /i not "%VSCMD_ARG_TGT_ARCH%"=="arm64" exit /b 1
+          cmake -S blender-3.6.23 -B build -G Ninja -C blender-3.6.23/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_CYCLES_OSL=OFF -DBLENDER_ARM64_OIDN22=ON -DLIBDIR_ARM64_EXPLICIT=ON -DLIBDIR="$sdk" -DCMAKE_INSTALL_PREFIX="$work/install"
+          if errorlevel 1 exit /b 1
+          cmake --build build --target blender --parallel 3 > build.log 2>&1
+          exit /b %ERRORLEVEL%
+          "@ | Set-Content configure.cmd -Encoding ascii
+          & cmd.exe /d /c configure.cmd
+          $code = $LASTEXITCODE
+          if (Test-Path build.log) { Get-Content build.log -Tail 160 }
+          if ($code -ne 0) { throw "Native Blender compile diagnostic failed: $code" }
+          if (!(Test-Path build/bin/blender.exe -PathType Leaf)) { throw 'Expected diagnostic Blender executable missing after link' }
+          Write-Output 'Blender link diagnostic finished without OSL; this is not a release and cannot be distributed as the requested installer.'
+      - name: Preserve configure diagnostics if present
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-arm64-compile-logs-only
+          path: |
+            ${{ runner.temp }}/blender36-app/build.log
+            ${{ runner.temp }}/blender36-app/build/CMakeCache.txt
+            ${{ runner.temp }}/blender36-app/build/CMakeFiles/CMakeConfigureLog.yaml
+            ${{ runner.temp }}/blender36-app/sdk/sdk-pe-manifest.json
+          if-no-files-found: warn
+          retention-days: 7
