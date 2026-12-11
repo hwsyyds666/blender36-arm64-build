@@ -1,5 +1,8 @@
 name: Build and verify Blender 3.6.23 native ARM64 Release candidate
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-release-candidate.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -324,6 +327,19 @@ jobs:
           $oslLinkPatched = $oslLinkSource -replace '(?m)^    debug \$\{OSL_LIB_(?:EXEC|COMP|QUERY)_DEBUG\}\r?\n', ''
           if ($oslLinkSource -eq $oslLinkPatched) { throw 'Expected OSL debug link inputs were not found' }
           $oslLinkPatched | Set-Content -LiteralPath $platform -Encoding utf8
+          $boostPython = @(Get-ChildItem "$sdk/boost/lib" -Filter 'boost_python310-*.lib' -File | Where-Object { $_.Name -notmatch '-gd-' })
+          $boostLocale = @(Get-ChildItem "$sdk/boost/lib" -Filter 'boost_locale-*.lib' -File | Where-Object { $_.Name -notmatch '-gd-' })
+          $imathLib = "$sdk/imath/lib/Imath.lib"
+          if ($boostPython.Count -ne 1 -or $boostLocale.Count -ne 1 -or !(Test-Path -LiteralPath $imathLib -PathType Leaf)) { throw 'Native Boost.Python, Boost.Locale or Imath import library missing' }
+          $bp = $boostPython[0].FullName.Replace('\','/')
+          $bl = $boostLocale[0].FullName.Replace('\','/')
+          @"
+
+          # Native ARM64 SDK uses DLL import libraries, not old x64 static paths.
+          set(BOOST_PYTHON_LIBRARIES "$bp")
+          add_compile_definitions(IMATH_DLL BOOST_LOCALE_DYN_LINK=1)
+          list(APPEND PLATFORM_LINKLIBS "$imathLib" "$bp" "$bl")
+          "@ | Add-Content -LiteralPath $platform -Encoding utf8
           $creator = 'blender-3.6.23/source/creator/CMakeLists.txt'
           $content = Get-Content -LiteralPath $creator -Raw
           if (!$content.Contains('/libgmp-10.dll') -or !$content.Contains('/libgmpxx.dll')) { throw 'Expected GMP install names absent' }
