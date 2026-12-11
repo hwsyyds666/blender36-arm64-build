@@ -32,6 +32,92 @@ jobs:
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
           if (!$vs) { throw 'Visual Studio ARM64 tools not found' }
           $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          $vcRoot = Join-Path $vs 'MSBuild\Microsoft\VC'
+          $installedArm = @(
+            Get-ChildItem $vcRoot -Directory | Where-Object { $_.Name -match '^v\d+
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          call PCbuild\build.bat -e --no-tkinter -p ARM64 -c Release /p:PlatformToolset=$toolset
+          "@ | Set-Content build-native.cmd -Encoding ascii
+          & cmd.exe /d /c build-native.cmd
+          if ($LASTEXITCODE -ne 0) { throw "CPython build failed: $LASTEXITCODE" }
+          $python = Join-Path $PWD 'PCbuild\arm64\python.exe'
+          if (!(Test-Path $python -PathType Leaf)) { throw 'Native CPython executable missing' }
+          & $python -c 'import sys, sysconfig, ssl, ctypes, sqlite3, zlib, bz2, lzma; assert sys.version_info[:3] == (3,10,13); assert sysconfig.get_platform() == "win-arm64"; print(sys.version, sysconfig.get_platform(), ssl.OPENSSL_VERSION)'
+          if ($LASTEXITCODE -ne 0) { throw 'Native CPython failed required imports or runtime architecture check' }
+          $out = Join-Path $env:RUNNER_TEMP 'blender-cpython-arm64'
+          & $python PC/layout/main.py -b PCbuild/arm64 -s . -t layout-tmp --include-stable --include-pip --include-dev --include-venv --copy $out
+          if ($LASTEXITCODE -ne 0) { throw 'CPython layout failed' }
+          Set-Location $out
+          $native = @(Get-ChildItem -Recurse -File | Where-Object { $_.Extension -in @('.exe','.dll','.pyd') })
+          if (!(Test-Path python310.dll -PathType Leaf) -or $native.Count -lt 5) { throw 'Incomplete CPython payload' }
+          foreach ($file in $native) {
+            $bytes = [IO.File]::ReadAllBytes($file.FullName)
+            if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes,0) -ne 0x5a4d) { throw "Invalid PE: $($file.Name)" }
+            $pe = [BitConverter]::ToInt32($bytes,60)
+            if ($pe -lt 64 -or $pe -gt ($bytes.Length-24) -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550) { throw "Invalid PE header: $($file.Name)" }
+            $arch = [BitConverter]::ToUInt16($bytes,$pe+4)
+            if ($arch -ne 0xaa64) { throw ('Non-ARM64 payload: {0} / 0x{1:X4}' -f $file.Name,$arch) }
+          }
+          & .\python.exe -c 'import ssl, ctypes, sqlite3, zlib, bz2, lzma'
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged CPython failed required imports' }
+          Write-Output "Validated CPython dependency: $($native.Count) ARM64 PE files"
+      - name: Save verified dependency only, not a Blender installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cpython-3.10.13-windows-arm64-release
+          path: ${{ runner.temp }}/blender-cpython-arm64
+          if-no-files-found: error
+          retention-days: 7
+ } |
+              ForEach-Object {
+                $platform = Join-Path $_.FullName 'Platforms\ARM64\PlatformToolsets'
+                if (Test-Path $platform) { Get-ChildItem $platform -Directory }
+              } | Where-Object { $_.Name -match '^v(14[3-9]|1[5-9]\d)
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          call PCbuild\build.bat -e --no-tkinter -p ARM64 -c Release
+          "@ | Set-Content build-native.cmd -Encoding ascii
+          & cmd.exe /d /c build-native.cmd
+          if ($LASTEXITCODE -ne 0) { throw "CPython build failed: $LASTEXITCODE" }
+          $python = Join-Path $PWD 'PCbuild\arm64\python.exe'
+          if (!(Test-Path $python -PathType Leaf)) { throw 'Native CPython executable missing' }
+          & $python -c 'import sys, sysconfig, ssl, ctypes, sqlite3, zlib, bz2, lzma; assert sys.version_info[:3] == (3,10,13); assert sysconfig.get_platform() == "win-arm64"; print(sys.version, sysconfig.get_platform(), ssl.OPENSSL_VERSION)'
+          if ($LASTEXITCODE -ne 0) { throw 'Native CPython failed required imports or runtime architecture check' }
+          $out = Join-Path $env:RUNNER_TEMP 'blender-cpython-arm64'
+          & $python PC/layout/main.py -b PCbuild/arm64 -s . -t layout-tmp --include-stable --include-pip --include-dev --include-venv --copy $out
+          if ($LASTEXITCODE -ne 0) { throw 'CPython layout failed' }
+          Set-Location $out
+          $native = @(Get-ChildItem -Recurse -File | Where-Object { $_.Extension -in @('.exe','.dll','.pyd') })
+          if (!(Test-Path python310.dll -PathType Leaf) -or $native.Count -lt 5) { throw 'Incomplete CPython payload' }
+          foreach ($file in $native) {
+            $bytes = [IO.File]::ReadAllBytes($file.FullName)
+            if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes,0) -ne 0x5a4d) { throw "Invalid PE: $($file.Name)" }
+            $pe = [BitConverter]::ToInt32($bytes,60)
+            if ($pe -lt 64 -or $pe -gt ($bytes.Length-24) -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550) { throw "Invalid PE header: $($file.Name)" }
+            $arch = [BitConverter]::ToUInt16($bytes,$pe+4)
+            if ($arch -ne 0xaa64) { throw ('Non-ARM64 payload: {0} / 0x{1:X4}' -f $file.Name,$arch) }
+          }
+          & .\python.exe -c 'import ssl, ctypes, sqlite3, zlib, bz2, lzma'
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged CPython failed required imports' }
+          Write-Output "Validated CPython dependency: $($native.Count) ARM64 PE files"
+      - name: Save verified dependency only, not a Blender installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cpython-3.10.13-windows-arm64-release
+          path: ${{ runner.temp }}/blender-cpython-arm64
+          if-no-files-found: error
+          retention-days: 7
+ } |
+              Sort-Object { [int]$_.Name.Substring(1) } -Descending
+          )
+          if (!$installedArm.Count) { throw 'No current MSVC ARM64 platform toolset found' }
+          $toolset = $installedArm[0].Name
+          Write-Output "Using ARM64 MSVC toolset $toolset"
           @"
           @echo off
           call "$vcvars" arm64
