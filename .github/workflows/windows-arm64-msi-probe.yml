@@ -1,0 +1,66 @@
+name: Test Windows ARM64 MSI packaging and clean extraction
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-msi-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Build and verify disposable ARM64 MSI fixture (not Blender)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'bl36-msi-probe'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Wrong runner' }
+          $base = 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/0f83ceef0320dcee5827017c302d7df5aa5a879f/tools'
+          Run curl.exe @('-fLSs','-o','package.ps1',"$base/package_verified_arm64_msi.ps1")
+          Run curl.exe @('-fLSs','-o','verify.py',"$base/verify_arm64.py")
+          $py = & python.exe -c "import sys; print(sys.executable)"
+          if ($LASTEXITCODE -ne 0 -or !$py) { throw 'No Python for payload verification' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Missing ARM64 MSVC' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          New-Item -ItemType Directory payload,payload/3.6 | Out-Null
+          @'
+          #if !defined(_M_ARM64) || defined(_M_ARM64EC)
+          #error Fixture requires native ARM64
+          #endif
+          int main(void) { return 0; }
+          __declspec(dllexport) int probe(void) { return 36; }
+          '@ | Set-Content probe.c -Encoding ascii
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          cl /nologo /MT probe.c /Fe:payload\blender.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /MT /LD probe.c /Fe:payload\python310.dll /link /IMPLIB:probe.lib
+          exit /b %ERRORLEVEL%
+          "@ | Set-Content probe.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','probe.cmd')
+          'This test fixture is not Blender and will not be released.' | Set-Content payload/3.6/readme.txt
+          'Temporary build and installer verification fixture.' | Set-Content LICENSE.txt
+          & ./package.ps1 -Payload payload -License LICENSE.txt -Output out -Python $py -Verifier verify.py -PackageName 'ARM64 packaging fixture' -BaseName bl36-arm64-fixture -UpgradeGuid A6DFC723-96BD-4C01-8C93-BD812976493B
+          Write-Output 'Disposable fixture validated; no installer published.'
+      - name: Upload installer diagnostics only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: arm64-msi-probe-logs-only
+          path: ${{ runner.temp }}/bl36-msi-probe/out/msiexec-admin.log
+          if-no-files-found: ignore
+          retention-days: 7
