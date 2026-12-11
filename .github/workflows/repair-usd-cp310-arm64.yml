@@ -1,0 +1,245 @@
+name: Build a Python 3.10-compatible OpenUSD for Blender ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/repair-usd-cp310-arm64.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: windows-11-arm
+    timeout-minutes: 160
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve verified python artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cpython-3.10.13-windows-arm64-release
+          run-id: 48771984919
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/python
+      - name: Retrieve verified image artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-image-deps-windows-arm64-release
+          run-id: 48775316101
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/image
+      - name: Retrieve verified tbb artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-tbb-windows-arm64-release
+          run-id: 48776399402
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/tbb
+      - name: Retrieve verified compression artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-blosc-pthreads-windows-arm64-release
+          run-id: 48778013155
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/compression
+      - name: Retrieve verified numpy artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-numpy-windows-arm64-release
+          run-id: 48778714693
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/numpy
+      - name: Retrieve verified boost artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-boost-windows-arm64-release
+          run-id: 48779305327
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/boost
+      - name: Retrieve verified foundation artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-foundation-windows-arm64-release
+          run-id: 48781142475
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/foundation
+      - name: Retrieve verified geometry artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-geometry-media-windows-arm64-release
+          run-id: 48782834373
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/geometry
+      - name: Retrieve verified fftw3 artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-fftw-windows-arm64-release
+          run-id: 48783493055
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/fftw3
+      - name: Retrieve verified openvdb artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openvdb-windows-arm64-release
+          run-id: 48780689952
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openvdb
+      - name: Retrieve verified text, image and GL support libraries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-text-math-windows-arm64-release
+          run-id: 48783664551
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/text_math
+      - name: Retrieve verified openpgl artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openpgl-windows-arm64-release
+          run-id: 48785130135
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openpgl
+      - name: Retrieve verified openimageio artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-openimageio-windows-arm64-release
+          run-id: 48787619602
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openimageio
+      - name: Retrieve verified opencolorio artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-opencolorio-windows-arm64-release
+          run-id: 48789705333
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/opencolorio
+      - name: Retrieve verified openimagedenoise artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-oidn221-compatibility-candidate
+          run-id: 48789625263
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender36-inputs/openimagedenoise
+      - name: Retrieve architecture-verified dependency candidates (version and link still under test)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender36-remaining-sdk-candidate-inventory
+          run-id: 48803768481
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bl36-sdk-candidates
+      - name: Configure and build native OpenUSD with the bundled Python ABI
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'This workflow needs native Windows ARM64' }
+          $work = (Join-Path $env:RUNNER_TEMP 'bl36-usd-repair').Replace('\','/')
+          $inputs = Join-Path $env:RUNNER_TEMP 'blender36-inputs'
+          $sdk = "$work/sdk"
+          New-Item -ItemType Directory -Path $work | Out-Null
+          Set-Location $work
+          function Run([string]$name,[string[]]$params) {
+            & $name @params
+            if ($LASTEXITCODE -ne 0) { throw "$name failed: $LASTEXITCODE" }
+          }
+          function Fetch([string]$url,[string]$name,[string]$sha) {
+            Run curl.exe @('-fLSs','--retry','3','-o',$name,$url)
+            if ($sha -and (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash -ne $sha) { throw "Bad source archive hash for $name" }
+          }
+          $base='https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/209d30a5b55670d3a49446e8b751f3f46bc364f0/tools'
+          Fetch "$base/assemble_verified_sdk.py" 'assemble_verified_sdk.py' ''
+          $py=(Join-Path $inputs 'python/python.exe').Replace('\','/')
+          Run $py @('assemble_verified_sdk.py',$inputs,$sdk,'--render-deps')
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/bl36-sdk-candidates/opensubdiv" -Destination $sdk -Recurse
+          Fetch 'https://codeload.github.com/PixarAnimationStudios/OpenUSD/tar.gz/refs/tags/v23.11' usd.tgz '2add389b121568f3dfb9b7e4f4551a6c8445ae353f1725a0753c8ce5639c4f83'
+          Fetch 'https://codeload.github.com/AcademySoftwareFoundation/MaterialX/tar.gz/refs/tags/v1.38.7' mx.tgz '54ea1193c77a8a3a5c80b5c00b1911d82985453f4d4d072737cf44b34325f6df'
+          Fetch 'https://codeload.github.com/pybind/pybind11/tar.gz/refs/tags/v2.10.1' pybind11.tgz ''
+          if ((Get-FileHash -LiteralPath pybind11.tgz -Algorithm MD5).Hash -ne 'ce07bfd5089245da7807b3faf6cbc878') { throw 'pybind11 source checksum differs from Blender pin' }
+          foreach ($f in 'usd.tgz','mx.tgz','pybind11.tgz') { Run tar.exe @('-xf',$f) }
+          Move-Item -LiteralPath pybind11-2.10.1 -Destination 'MaterialX-1.38.7/source/PyMaterialX/pinned-pybind11'
+          @'
+          from pathlib import Path
+          d = Path('OpenUSD-23.11/pxr/base/arch')
+          p = d / 'defines.h'
+          text = p.read_text()
+          for orig in ('defined(_M_ARM)', 'defined(__aarch64__) || defined(_M_X64)'):
+              if text.count(orig) != 1:
+                  raise SystemExit(f'Unexpected architecture condition: {orig}')
+              text = text.replace(orig, orig + ' || defined(_M_ARM64)')
+          p.write_text(text)
+          p = d / 'timing.h'
+          text = p.read_text().replace('#include <algorithm>', '#include <algorithm>\n#include <chrono>')
+          condition = '#elif defined (ARCH_CPU_ARM)'
+          if text.count(condition) != 3:
+              raise SystemExit('Unexpected timing architecture branches')
+          text = text.replace(condition, '#elif defined(_M_ARM64) && defined(ARCH_OS_WINDOWS)\n    return static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());\n' + condition)
+          p.write_text(text)
+          '@ | Set-Content -LiteralPath arm64-usd-fixes.py -Encoding utf8
+          Run $py @('arm64-usd-fixes.py')
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'MSVC ARM64 toolset not found' }
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvarsall.bat'
+          $pyRoot="$sdk/python/310"
+          $mx="$work/out/materialx"
+          $pfx="$work/out/usd"
+          $imathDir=@(Get-ChildItem "$sdk/imath" -Recurse -File -Filter ImathConfig.cmake)
+          if ($imathDir.Count -ne 1) { throw 'Expected one Imath CMake config' }
+          $imathPath=$imathDir[0].Directory.FullName.Replace('\','/')
+          $env:PATH = "$mx/bin;$pfx/lib;$sdk/boost/lib;$sdk/tbb/bin;$sdk/openimageio/bin;$sdk/openexr/bin;$sdk/imath/bin;$sdk/openvdb/bin;$sdk/opencolorio/lib;$pyRoot/bin;$env:PATH"
+          $env:PYTHONPATH = "$pfx/lib/python;$mx/python"
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          if /i not "%VSCMD_ARG_TGT_ARCH%"=="arm64" exit /b 1
+          cmake -S MaterialX-1.38.7 -B mx-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$mx" -DMATERIALX_BUILD_PYTHON=ON -DMATERIALX_BUILD_RENDER=ON -DMATERIALX_BUILD_SHARED_LIBS=ON -DMATERIALX_BUILD_TESTS=OFF -DMATERIALX_INSTALL_PYTHON=OFF -DMATERIALX_PYTHON_LTO=OFF -DMATERIALX_PYTHON_VERSION=3.10 -DMATERIALX_PYTHON_EXECUTABLE="$py" -DPYTHON_EXECUTABLE="$py" -DPYTHON_LIBRARY="$pyRoot/libs/python310.lib" -DPYTHON_INCLUDE_DIR="$pyRoot/include" -DMATERIALX_PYTHON_PYBIND11_DIR="$work/MaterialX-1.38.7/source/PyMaterialX/pinned-pybind11"
+          if errorlevel 1 exit /b 1
+          cmake --build mx-build --target install --parallel 3
+          if errorlevel 1 exit /b 1
+          cmake -S OpenUSD-23.11 -B usd-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$pfx" -DCMAKE_CXX_STANDARD=17 -DBUILD_SHARED_LIBS=ON -DPXR_BUILD_MONOLITHIC=ON -DPXR_BUILD_TESTS=OFF -DPXR_BUILD_EXAMPLES=OFF -DPXR_BUILD_TUTORIALS=OFF -DPXR_BUILD_USDVIEW=OFF -DPXR_BUILD_USD_TOOLS=OFF -DPXR_ENABLE_PYTHON_SUPPORT=ON -DPXR_ENABLE_MATERIALX_SUPPORT=ON -DPXR_ENABLE_OPENVDB_SUPPORT=ON -DPXR_ENABLE_GL_SUPPORT=ON -DPXR_BUILD_OPENIMAGEIO_PLUGIN=ON -DPXR_BUILD_OPENCOLORIO_PLUGIN=OFF -DPXR_ENABLE_PRECOMPILED_HEADERS=OFF -DBoost_ROOT="$sdk/boost" -DBOOST_ROOT="$sdk/boost" -DBOOST_LIBRARYDIR="$sdk/boost/lib" -DBoost_ARCHITECTURE=-a64 -DBoost_USE_STATIC_LIBS=OFF -DBoost_USE_DEBUG_LIBS=OFF -DPython3_EXECUTABLE="$py" -DPython3_ROOT_DIR="$pyRoot" -DPython3_INCLUDE_DIR="$pyRoot/include" -DPython3_LIBRARY="$pyRoot/libs/python310.lib" -DPython3_FIND_REGISTRY=NEVER -DTBB_ROOT_DIR="$sdk/tbb" -DTBB_tbb_LIBRARY_RELEASE="$sdk/tbb/lib/tbb.lib" -DOPENSUBDIV_ROOT_DIR="$sdk/opensubdiv" -DOIIO_LOCATION="$sdk/openimageio" -DOpenImageIO_ROOT="$sdk/openimageio" -DOPENVDB_LOCATION="$sdk/openvdb" -DOPENVDB_LIBRARY="$sdk/openvdb/lib/openvdb.lib" -DMaterialX_ROOT="$mx" -DImath_DIR="$imathPath"
+          if errorlevel 1 exit /b 1
+          cmake --build usd-build --target install --parallel 3 -- -k 8
+          if errorlevel 1 exit /b 1
+          dumpbin /headers "%~dp0out\usd\lib\usd_ms.dll" > usd-headers.txt
+          if errorlevel 1 exit /b 1
+          dumpbin /dependents "%~dp0out\usd\lib\usd_ms.dll" > usd-imports.txt
+          exit /b %ERRORLEVEL%
+          "@ | Set-Content -LiteralPath build-usd.cmd -Encoding ascii
+          & cmd.exe /d /c build-usd.cmd 2>&1 | Tee-Object -FilePath build-usd.log
+          if ($LASTEXITCODE -ne 0) { throw "Native OpenUSD build failed: $LASTEXITCODE" }
+          $deps=Get-Content usd-imports.txt -Raw
+          if ($deps -notmatch 'python310\.dll' -or $deps -match 'python311\.dll|boost_python311' -or !(Select-String usd-headers.txt -Pattern 'AA64 machine' -Quiet)) { throw 'Wrong Python ABI or PE architecture in rebuilt OpenUSD' }
+          @'
+          import os
+          import sys
+          from pathlib import Path
+          paths = [Path(x) for x in os.environ.get('PATH','').split(';') if x]
+          handles = [os.add_dll_directory(str(p.resolve())) for p in paths if p.is_dir()]
+          from pxr import Usd, UsdGeom
+          import MaterialX
+          assert sys.version_info[:2] == (3, 10)
+          stage = Usd.Stage.CreateInMemory()
+          UsdGeom.Cube.Define(stage, '/ARM64')
+          assert Usd.Stage.Open(stage.GetRootLayer()).GetPrimAtPath('/ARM64')
+          assert MaterialX.createDocument()
+          print('OPENUSD_CP310_ARM64_STAGE_OK')
+          '@ | Set-Content smoke.py -Encoding utf8
+          Run $py @('smoke.py')
+      - name: Upload verified ARM64 OpenUSD and MaterialX with Python 3.10 bindings
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-openusd2311-materialx1387-cp310-arm64
+          path: ${{ runner.temp }}/bl36-usd-repair/out/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve actual build logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-usd-build-diagnostics
+          path: |
+            ${{ runner.temp }}/bl36-usd-repair/build-usd.log
+            ${{ runner.temp }}/bl36-usd-repair/usd-headers.txt
+            ${{ runner.temp }}/bl36-usd-repair/usd-imports.txt
+            ${{ runner.temp }}/bl36-usd-repair/usd-build/CMakeCache.txt
+          if-no-files-found: warn
+          retention-days: 7
