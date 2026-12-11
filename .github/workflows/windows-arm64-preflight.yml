@@ -58,7 +58,7 @@ jobs:
           }
           Fetch 'https://codeload.github.com/blender/blender/tar.gz/refs/tags/v3.6.23' 'source.tar.gz' '41259492d8cbb6aa8e376b692b6820005be1f019df3315e98775a4d3fea65a72'
           Fetch 'https://github.com/blender/blender/commit/7e3b83b146.patch' 'deps.patch' '4f3954521c003ac8f5eb5c5647c4932b5c1d9047a478d96e09c9751b93536af1'
-          Fetch 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/5cbe51b92701521a704b09fe65d0b87e0f7714c6/upstream/445fd42c61.patch' 'app.patch' 'a0a752384aa4967eabe423cf0def5e5aa0cdead5ecf62d99064e231c73a4a4d9'
+          Fetch 'https://raw.githubusercontent.com/hwsyyds666/blender36-arm64-build/5cbe51b92701521a704b09fe65d0b87e0f7714c6/upstream/445fd42c61.patch' 'app.patch' 'a0a752384aa4967aebe423cf0def5e5aa0cdead5ecf62d99064e231c73a4a4d9'
           & tar.exe -xf source.tar.gz
           if ($LASTEXITCODE -ne 0) { throw "Source extraction failed: $LASTEXITCODE" }
           Set-Location blender-3.6.23
