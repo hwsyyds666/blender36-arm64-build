@@ -48,6 +48,8 @@ jobs:
           @echo off
           call "$vcvars" arm64
           if errorlevel 1 exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
           call PCbuild\build.bat -e --no-tkinter -p ARM64 -c Release "/p:PlatformToolset=$toolset"
           "@ | Set-Content build-native.cmd -Encoding ascii
           & cmd.exe /d /c build-native.cmd
@@ -56,6 +58,8 @@ jobs:
           if (!(Test-Path $python -PathType Leaf)) { throw 'Native CPython executable missing' }
           & $python -c 'import sys, sysconfig, ssl, ctypes, sqlite3, zlib, bz2, lzma; assert sys.version_info[:3] == (3,10,13); assert sysconfig.get_platform() == "win-arm64"; print(sys.version, sysconfig.get_platform(), ssl.OPENSSL_VERSION)'
           if ($LASTEXITCODE -ne 0) { throw 'Native CPython failed required imports or runtime architecture check' }
+          $dumpbin = (Get-Content 'dumpbin-path.txt' -TotalCount 1)
+          if (!$dumpbin -or !(Test-Path $dumpbin -PathType Leaf)) { throw 'dumpbin unavailable' }
           $out = Join-Path $env:RUNNER_TEMP 'blender-cpython-arm64'
           & $python PC/layout/main.py -b PCbuild/arm64 -s . -t layout-tmp --include-stable --include-pip --include-dev --include-venv --copy $out
           if ($LASTEXITCODE -ne 0) { throw 'CPython layout failed' }
@@ -86,6 +90,20 @@ jobs:
                     }
                   }
               )
+              if (!$armRedist.Count -and $file.Name -eq 'vcruntime140_1.dll' -and $arch -eq 0x8664) {
+                # Do not remove an imported runtime: inspect ordinary and delay-load imports.
+                foreach ($image in $native) {
+                  if ($image.FullName -eq $file.FullName) { continue }
+                  $imports = & $dumpbin /imports $image.FullName
+                  if ($LASTEXITCODE -ne 0) { throw "Import inspection failed for $($image.Name)" }
+                  if ($imports | Select-String -Pattern '^\s*vcruntime140_1\.dll\s*$') {
+                    throw "Cannot omit runtime: $($image.Name) imports $($file.Name)"
+                  }
+                }
+                Remove-Item -LiteralPath $file.FullName
+                Write-Output "Omitted unused x64 DLL after the import scan: $($file.Name)"
+                continue
+              }
               if (!$armRedist.Count) { throw "No native ARM64 redistributable exists for $($file.Name)" }
               Copy-Item -LiteralPath $armRedist[0].FullName -Destination $file.FullName -Force
               $bytes = [IO.File]::ReadAllBytes($file.FullName)
@@ -97,7 +115,8 @@ jobs:
           }
           & .\python.exe -c 'import ssl, ctypes, sqlite3, zlib, bz2, lzma'
           if ($LASTEXITCODE -ne 0) { throw 'Packaged CPython failed required imports' }
-          Write-Output "Validated CPython dependency: $($native.Count) ARM64 PE files"
+          $passed = @($native | Where-Object { Test-Path $_.FullName -PathType Leaf }).Count
+          Write-Output "Validated CPython dependency: $passed ARM64 PE files"
       - name: Save verified dependency only, not a Blender installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
