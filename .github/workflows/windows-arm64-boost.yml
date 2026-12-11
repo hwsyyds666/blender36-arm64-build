@@ -1,0 +1,125 @@
+name: Build Blender 3.6 Boost on Windows ARM64
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-arm64-boost.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  boost:
+    runs-on: windows-11-arm
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Retrieve the verified Blender CPython build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cpython-3.10.13-windows-arm64-release
+          run-id: 48771984919
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/blender-boost-python
+      - name: Build, test and inspect Boost 1.80.0
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unexpected runner: $env:RUNNER_ARCH" }
+          $work = Join-Path $env:RUNNER_TEMP 'boost-build'
+          $out = Join-Path $env:RUNNER_TEMP 'blender36-boost-arm64'
+          $py = (Join-Path $env:RUNNER_TEMP 'blender-boost-python').Replace('\','/')
+          New-Item -ItemType Directory -Force $work,$out | Out-Null
+          Set-Location $work
+          function Run([string]$command,[string[]]$arguments) {
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command failed: $LASTEXITCODE" }
+          }
+          function Fetch([string]$url,[string]$file,[string]$sha) {
+            curl.exe -fLSs --retry 3 -o $file $url
+            if ($LASTEXITCODE -ne 0) { throw "Download failed: $file" }
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) { throw "Checksum mismatch: $file" }
+          }
+          foreach ($file in 'python.exe','include/Python.h','libs/python310.lib') {
+            if (!(Test-Path "$py/$file" -PathType Leaf)) { throw "Missing Python development file: $file" }
+          }
+          Run "$py/python.exe" @('-c','import sys; assert sys.version_info[:3] == (3,10,13)')
+          Fetch 'https://archives.boost.io/release/1.80.0/source/boost_1_80_0.tar.gz' 'boost.tar.gz' '4b2136f98bdd1f5857f1c3dea9ac2018effe65286cf251534b6ae20cc45e1847'
+          Fetch 'https://raw.githubusercontent.com/blender/blender/v3.6.23/build_files/build_environment/patches/boost.diff' 'boost.diff' '5b1f74a80c15489cbd7e9eb0c0a19c76ef4b8c6bbd8ddcae97476b490bf80e70'
+          Run tar.exe @('-xf','boost.tar.gz')
+          Push-Location boost_1_80_0
+          Run git @('apply','--check','../boost.diff')
+          Run git @('apply','../boost.diff')
+          Pop-Location
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (!$vs) { throw 'Visual Studio ARM64 build tools missing' }
+          $vcvars = (Join-Path $vs 'VC/Auxiliary/Build/vcvarsall.bat').Replace('/','\')
+          $setup = Join-Path $work 'use-existing-arm64.cmd'
+          @'
+          @echo off
+          if /i not "%VSCMD_ARG_TGT_ARCH%"=="arm64" exit /b 1
+          exit /b 0
+          '@ | Set-Content $setup -Encoding ascii
+          @"
+          using msvc : 14.3 : cl.exe : <setup-arm64>"$($setup.Replace('\','/'))" <rewrite-setup-scripts>off ;
+          using python : 3.10 : "$py/python.exe" : "$py/include" : "$py/libs" ;
+          "@ | Set-Content build.jam -Encoding ascii
+          @'
+          #include <boost/python.hpp>
+          #include <boost/filesystem.hpp>
+          #if !defined(_M_ARM64) || defined(_M_ARM64EC)
+          #error Native ARM64 required
+          #endif
+          BOOST_PYTHON_MODULE(boostprobe) {
+            boost::python::def("value", +[]() {
+              return boost::filesystem::exists(boost::filesystem::current_path()) ? 23 : 0;
+            });
+          }
+          '@ | Set-Content probe.cpp -Encoding ascii
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          if /i not "%VSCMD_ARG_TGT_ARCH%"=="arm64" exit /b 1
+          where.exe dumpbin.exe > dumpbin-path.txt
+          if errorlevel 1 exit /b 1
+          cd boost_1_80_0
+          if errorlevel 1 exit /b 1
+          call bootstrap.bat msvc
+          if errorlevel 1 exit /b 1
+          b2.exe --debug-configuration -q -j4 --ignore-site-config --user-config="$work/build.jam" toolset=msvc-14.3 architecture=arm address-model=64 runtime-link=shared variant=release link=shared threading=multi --layout=versioned --with-filesystem --with-locale --with-thread --with-regex --with-system --with-date_time --with-wave --with-atomic --with-serialization --with-program_options --with-iostreams --with-python -sNO_BZIP2=1 -sNO_LZMA=1 -sNO_ZSTD=1 --prefix="$out" install
+          if errorlevel 1 exit /b 1
+          "@ | Set-Content build-native.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','build-native.cmd')
+          $bp = @(Get-ChildItem "$out/lib" -File -Filter 'boost_python310-*.lib')
+          $bf = @(Get-ChildItem "$out/lib" -File -Filter 'boost_filesystem-*.lib')
+          if ($bp.Count -ne 1 -or $bf.Count -ne 1) { throw 'Missing or ambiguous Boost import libraries' }
+          @"
+          @echo off
+          call "$vcvars" arm64
+          if errorlevel 1 exit /b 1
+          cl /nologo /O2 /EHsc /MD /LD /I "$out/include/boost-1_80" /I "$py/include" /DBOOST_ALL_DYN_LINK /DBOOST_ALL_NO_LIB probe.cpp /link "$($bp[0].FullName)" "$($bf[0].FullName)" /LIBPATH:"$py/libs" /OUT:boostprobe.pyd
+          "@ | Set-Content probe-native.cmd -Encoding ascii
+          Run cmd.exe @('/d','/c','probe-native.cmd')
+          $env:PATH = "$out\lib;$py;$env:PATH"
+          Run "$py/python.exe" @('-c',"import os; h=os.add_dll_directory(r'$out/lib'); import boostprobe; assert boostprobe.value() == 23")
+          Write-Output 'Boost.Python and Boost.Filesystem passed native Python import and execution.'
+          $dumpbin = Get-Content dumpbin-path.txt -TotalCount 1
+          $files = @(Get-ChildItem "$out/lib" -Recurse -File | Where-Object { $_.Extension -in '.dll','.lib' })
+          if ($files.Count -lt 20) { throw "Incomplete Boost installation: only $($files.Count) binaries" }
+          foreach ($f in $files) {
+            $h = & $dumpbin /headers $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Cannot parse: $($f.FullName)" }
+            $m = @($h | Select-String '^\s*([0-9a-f]{3,4})\s+machine\b' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if (!$m.Count -or ($m | Where-Object { $_ -ne 'AA64' })) { throw "Not ARM64: $($f.Name) ($m)" }
+          }
+          Write-Output "Verified $($files.Count) native ARM64 Boost library files."
+          Copy-Item boost_1_80_0/LICENSE_1_0.txt (Join-Path $out LICENSE-boost.txt)
+      - name: Upload verified Boost libraries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender36-boost-windows-arm64-release
+          path: ${{ runner.temp }}/blender36-boost-arm64
+          if-no-files-found: error
+          retention-days: 7
